@@ -42,7 +42,7 @@
 //     postedAt) so a wrong match can be diagnosed and rolled back.
 
 import { Annotation, StateGraph, START, END } from '@langchain/langgraph';
-import { listRecentDeposits, isAuthLatchTrippedSignature } from './iwcs-driver.js';
+import { listRecentDeposits, isAuthLatchTrippedSignature, isStorefrontAuthFailedSignature } from './iwcs-driver.js';
 import type { IwcsDepositRecord } from './iwcs-driver.js';
 import { listProposals } from './store.js';
 import { updateTransactionFields, getCustomerByTransactionId, pluckTransaction } from './customer-store.js';
@@ -171,11 +171,15 @@ async function pullIwcsState(s: State): Promise<Partial<State>> {
     // Sidecar unreachable / logged out / latch tripped / 5xx. Treat as
     // no-data and emit a clean summary with the error stashed.
     //
-    // Tag latch state explicitly so the dashboard's reconcile-status
-    // subtitle can surface "auth latch tripped — sidecar restart needed"
-    // distinct from generic sidecar errors.
+    // Tag known unrecoverable states explicitly so the dashboard's reconcile-
+    // status subtitle can surface the right operator action distinct from
+    // generic sidecar errors. Mirrors the deposit-ingest-graph prefixes.
+    //   [AUTH_LATCH_TRIPPED]     — sidecar restart needed
+    //   [STOREFRONT_AUTH_FAILED] — Secret Manager winin-citrix-password rotation needed
     const msg = err?.message ?? String(err);
-    const prefix = isAuthLatchTrippedSignature(err) ? '[AUTH_LATCH_TRIPPED] ' : '';
+    let prefix = '';
+    if (isAuthLatchTrippedSignature(err))           prefix = '[AUTH_LATCH_TRIPPED] ';
+    else if (isStorefrontAuthFailedSignature(err))  prefix = '[STOREFRONT_AUTH_FAILED] ';
     return {
       iwcsDeposits:        [],
       endpointImplemented: false,

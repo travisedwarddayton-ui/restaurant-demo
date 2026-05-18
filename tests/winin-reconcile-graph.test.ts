@@ -21,6 +21,10 @@ import type { IwcsDepositRecord } from '../src/winin/iwcs-driver.js';
 vi.mock('../src/winin/iwcs-driver.js', () => ({
   listRecentDeposits:          vi.fn(),
   isAuthLatchTrippedSignature: (err: any) => String(err?.message ?? err).includes('auth_failure_latch_tripped'),
+  isStorefrontAuthFailedSignature: (err: any) => {
+    const m = String(err?.message ?? err);
+    return /Incorrect user name or password/.test(m) && /text=PR-ST-IWCS/.test(m);
+  },
 }));
 
 vi.mock('../src/winin/store.js', () => ({
@@ -313,6 +317,35 @@ describe('runReconcileGraph — surfaces sidecar errors cleanly', () => {
     expect(r.endpointImplemented).toBe(false);
     expect(r.matches).toEqual([]);
     expect(r.sidecarError).toMatch(/sidecar 503/);
+    expect(updateTransactionFields).not.toHaveBeenCalled();
+  });
+
+  it('tags AUTH_LATCH_TRIPPED prefix on the sidecar-error so the dashboard can show "restart sidecar"', async () => {
+    vi.mocked(listRecentDeposits).mockRejectedValue(new Error(
+      'sidecar /list-recent-deposits: HTTP 503 {"detail":"auth_failure_latch_tripped at 2026-05-18T18:00:00Z: iwcs-full-login: ..."}',
+    ));
+    vi.mocked(listProposals).mockResolvedValue([] as any);
+
+    const r = await runReconcileGraph(30);
+
+    expect(r.sidecarError).toMatch(/^\[AUTH_LATCH_TRIPPED\] /);
+    expect(r.matches).toEqual([]);
+  });
+
+  it('tags STOREFRONT_AUTH_FAILED prefix on the sidecar-error so the dashboard can show "rotate Secret Manager winin-citrix-password"', async () => {
+    // Travis 2026-05-18: when the bot's Citrix StoreFront cred is stale,
+    // the reconcile poller must surface a distinct error from a generic
+    // sidecar failure — otherwise ops chases the wrong fix. Mirrors the
+    // [STOREFRONT_AUTH_FAILED] tag already in deposit-ingest-graph.
+    vi.mocked(listRecentDeposits).mockRejectedValue(new Error(
+      'sidecar /list-recent-deposits: HTTP 503 {"detail":"StoreFront login failed: TimeoutError: Page.wait_for_selector: Timeout 15000ms exceeded.\\nCall log:\\n  - waiting for locator(\\"text=PR-ST-IWCS\\") to be visible\\n--- page.innerText ---\\nIncorrect user name or password\\n"}',
+    ));
+    vi.mocked(listProposals).mockResolvedValue([] as any);
+
+    const r = await runReconcileGraph(30);
+
+    expect(r.sidecarError).toMatch(/^\[STOREFRONT_AUTH_FAILED\] /);
+    expect(r.matches).toEqual([]);
     expect(updateTransactionFields).not.toHaveBeenCalled();
   });
 });
