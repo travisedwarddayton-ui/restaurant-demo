@@ -100,6 +100,13 @@ export type WininDepositReason =
   | 'compliance_refused'             // G-6: sidecar's wallet_compliance_block returned a reason
   | 'name_mismatch'                  // email name doesn't match IWCS name
 
+  // Pre-write duplicate detection (Travis 2026-05-18 — protects against
+  // double-credit when Carlos has manually processed the same deposit).
+  // Read IWCS per-customer Balance history before writing; bail if a
+  // matching deposit is already there.
+  | 'already_done_manually'          // IWCS Balance history shows a row matching the email amount + date
+  | 'balance_history_check_failed'   // could not read IWCS history — fail-closed (no write under uncertainty)
+
   // Execute layer — the single non-retryable IWCS write
   | 'iwcs_execute_failed'            // sidecar /deposit returned with error field set
   | 'balance_drift'                  // strict-zero against email amount failed

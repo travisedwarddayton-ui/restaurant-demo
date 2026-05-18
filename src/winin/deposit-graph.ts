@@ -43,8 +43,10 @@ import {
   healthz,
   verifyCustomer,
   executeDeposit,
+  listCustomerBalanceHistory,
   isStorefrontAuthFailedSignature,
 } from './iwcs-driver.js';
+import type { CustomerBalanceHistoryReceipt } from './iwcs-driver.js';
 import { recordExecution } from './store.js';
 import { getCustomerByTransactionId, pluckTransaction } from './customer-store.js';
 import { retryWithBackoff } from './retry.js';
@@ -107,6 +109,12 @@ const DepositState = Annotation.Root({
   balanceAfter:   Annotation<number | null>(),
   ledgerRef:      Annotation<string | null>(),
   screenshotUri:  Annotation<string | null>(),
+
+  /** When checkAlreadyDoneManually couldn't conclusively verify (e.g.
+   *  sidecar endpoint not yet implemented), this carries the explanation
+   *  for the audit row + operator console "duplicate check skipped"
+   *  banner. Null on a clean pass or clean fail. */
+  duplicateCheckSkippedReason: Annotation<string | null>(),
 
   // Terminal
   outcome:    Annotation<'saved' | 'failed' | 'quarantined' | null>(),
@@ -537,6 +545,109 @@ async function verifyCustomerNode(s: State): Promise<Partial<State>> {
   return { iwcsCustomer: wallet, balanceBefore: wallet.balance };
 }
 
+// ─── Node 5.5 — checkAlreadyDoneManually (pre-write duplicate check) ──────
+//
+// Travis 2026-05-18 directive — before the irreversible IWCS write, read
+// the customer's Balance history via the inline "Balance history" button
+// on the IWCS customer detail page and bail if a row matches the email's
+// amount + receivedAt window. Closes the double-credit risk surface:
+// without this, if Carlos has already processed the deposit manually
+// while the bot's row was sitting in 'pending', the bot's write would
+// stack a second credit on top of the manual one.
+//
+// Fail-closed: if the history read itself fails, we DO NOT write. The
+// duplicate-risk surface is too high to proceed under uncertainty.
+// Exception: when `endpointImplemented: false` (NotImplementedDriver
+// or sidecar version pre-dating this feature), pass through with the
+// gap noted in the audit row — the graph still functions in shadow
+// mode and the operator console surfaces "duplicate check skipped"
+// distinctly from a clean pass.
+//
+// Window choice: 7 days back, ±48h around email.receivedAt for the
+// match. Email-receivedAt drift across timezones + manual-processing
+// delays of 24h are both observed in the canonical workflow; ±48h
+// catches both without false-positiving on a genuinely-distinct
+// next-day deposit. Amount match is cents-exact (no fuzz).
+
+async function checkAlreadyDoneManually(s: State): Promise<Partial<State>> {
+  let receipt: CustomerBalanceHistoryReceipt;
+  try {
+    receipt = await listCustomerBalanceHistory({
+      phone:     s.candidate.customer_phone,
+      sinceDays: 7,
+    });
+  } catch (err: any) {
+    if (isStorefrontAuthFailedSignature(err)) {
+      return {
+        outcome:    'failed',
+        reasonCode: 'storefront_auth_failed',
+        reason:     `Citrix StoreFront rejected the bot credential during pre-write duplicate check. Rotate winin-citrix-password in Secret Manager (project=spring-iris-316216) and update /etc/winin-worker/env on winin-vpn-gw, then restart winin-worker.service.`,
+      };
+    }
+    return {
+      outcome:    'failed',
+      reasonCode: 'balance_history_check_failed',
+      reason:     `Pre-write Balance history check threw (fail-closed to prevent double-credit risk): ${err?.message ?? err}`,
+    };
+  }
+
+  if (!receipt.endpointImplemented) {
+    // Sidecar feature not yet present — graph passes through. The audit
+    // row carries this in the reason field so the operator console can
+    // surface "duplicate check skipped — sidecar pre-dates the feature".
+    return {
+      duplicateCheckSkippedReason: `sidecar /customer-balance-history not implemented (${receipt.error ?? 'no detail'})`,
+    } as Partial<State>;
+  }
+
+  if (receipt.error) {
+    return {
+      outcome:    'failed',
+      reasonCode: 'balance_history_check_failed',
+      reason:     `IWCS Balance history scrape returned error (fail-closed): ${receipt.error}`,
+    };
+  }
+
+  // Match check. Amount: cents-exact. Date: ±48h around email.receivedAt
+  // (parsed from candidate.email_received_at_iso if present; otherwise
+  // amount-only match which is conservative — false-positives are safe,
+  // false-negatives are not).
+  const expCents = s.candidate.amount_cents;
+  const emailAtRaw = (s.candidate as any).email_received_at_iso
+                  ?? (s.candidate as any).email_received_at
+                  ?? null;
+  const emailAt = emailAtRaw ? new Date(emailAtRaw) : null;
+  const emailAtValid = emailAt && !isNaN(emailAt.getTime());
+
+  const match = receipt.history.find(row => {
+    if (row.amount == null) return false;
+    const rowCents = Math.round(Math.abs(row.amount) * 100);
+    if (rowCents !== expCents) return false;
+    if (!emailAtValid) return true;  // conservative: amount-only match
+    if (!row.postedAt) return true;  // conservative: amount-only when row date unparseable
+    const rowAt = new Date(row.postedAt);
+    if (isNaN(rowAt.getTime())) return true;
+    const hoursDiff = Math.abs(rowAt.getTime() - emailAt!.getTime()) / 36e5;
+    return hoursDiff <= 48;
+  });
+
+  if (match) {
+    const memoNote = match.operatorMemo ? ` (memo: "${match.operatorMemo}")` : '';
+    const refNote  = match.ledgerRef    ? ` [ledgerRef ${match.ledgerRef}]`  : '';
+    return {
+      outcome:    'failed',
+      reasonCode: 'already_done_manually',
+      reason:     `IWCS Balance history shows a matching deposit already posted for phone ${s.candidate.customer_phone}: ` +
+                  `$${(match.amount ?? 0).toFixed(2)} ${match.transactionClass ?? '(class unknown)'} ` +
+                  `at ${match.postedAt ?? '(time unknown)'}${refNote}${memoNote}. ` +
+                  `Skipping IWCS write to prevent double-credit. ` +
+                  `If this is wrong (genuinely two distinct deposits of the same amount within 48h), operator must override via UI.`,
+    };
+  }
+
+  return {};
+}
+
 // ─── Node 6 — executeDeposit (the irreversible IWCS write) ─────────────────
 //
 // THE single non-retryable node. The Python sidecar's CitrixClient.deposit
@@ -870,6 +981,7 @@ function buildGraph() {
     .addNode('acquire_lock',          acquireLock)
     .addNode('citrix_connect',        citrixConnectNode)
     .addNode('verify_customer',       verifyCustomerNode)
+    .addNode('check_already_done',    checkAlreadyDoneManually)
     .addNode('execute_deposit',       executeDepositNode)
     .addNode('balance_drift_check',   balanceDriftCheck)
     .addNode('write_customer_audit',  writeCustomerAuditNode)
@@ -885,7 +997,8 @@ function buildGraph() {
     .addConditionalEdges('record_audit_pending',  continueOrAbort('acquire_lock'),           ['acquire_lock',           'complete_audit'])
     .addConditionalEdges('acquire_lock',          continueOrAbort('citrix_connect'),         ['citrix_connect',         'complete_audit'])
     .addConditionalEdges('citrix_connect',        continueOrAbort('verify_customer'),        ['verify_customer',        'complete_audit'])
-    .addConditionalEdges('verify_customer',       continueOrAbort('execute_deposit'),        ['execute_deposit',        'complete_audit'])
+    .addConditionalEdges('verify_customer',       continueOrAbort('check_already_done'),     ['check_already_done',     'complete_audit'])
+    .addConditionalEdges('check_already_done',    continueOrAbort('execute_deposit'),        ['execute_deposit',        'complete_audit'])
     .addConditionalEdges('execute_deposit',       continueOrAbort('balance_drift_check'),    ['balance_drift_check',    'complete_audit'])
     .addConditionalEdges('balance_drift_check',   continueOrAbort('write_customer_audit'),   ['write_customer_audit',   'complete_audit'])
     .addConditionalEdges('write_customer_audit',  continueOrAbort('verify_customer_audit'),  ['verify_customer_audit',  'complete_audit'])
@@ -909,6 +1022,7 @@ function initialState(input: DepositGraphInput): State {
     balanceAfter:   null,
     ledgerRef:      null,
     screenshotUri:  null,
+    duplicateCheckSkippedReason: null,
     outcome:        null,
     reasonCode:     null,
     reason:         null,

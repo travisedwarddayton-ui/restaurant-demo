@@ -153,6 +153,56 @@ export interface ListRecentDepositsReceipt {
   error:               string | null;
 }
 
+/** One row of a customer's IWCS Balance history. Sidecar scrapes the
+ *  per-customer ledger page (the inline "Balance history" button next to
+ *  the customer panel — same surface a human operator clicks to verify
+ *  recent activity). */
+export interface CustomerBalanceHistoryRow {
+  /** Posted-at timestamp. ISO 8601 preferred, or "YYYY-MM-DD HH:MM" which
+   *  the caller normalizes. Null if the row couldn't be parsed. */
+  postedAt:         string | null;
+  /** USD amount, signed. Positive for credits (deposits), negative for
+   *  withdrawals. The commit-graph duplicate check compares absolute
+   *  cents against the email amount. */
+  amount:           number | null;
+  /** "Receipt", "Adjust", "Withdrawal", etc. */
+  transactionClass: string | null;
+  /** "MFCM Top up of credit account - manual" etc. */
+  transactionType:  string | null;
+  /** IWCS internal journal id if shown. */
+  ledgerRef:        string | null;
+  /** The Notes column — what an operator typed into the Reason field
+   *  when they processed the deposit. Carries our idempotencyKey for
+   *  bot-written rows. */
+  operatorMemo:     string | null;
+}
+
+/** Returned by listCustomerBalanceHistory. Per-customer scrape of the
+ *  IWCS Balance history view. Used by the commit graph's pre-write
+ *  duplicate check (Travis 2026-05-18 directive) to detect deposits
+ *  Carlos has already processed manually — those would otherwise become
+ *  double-credits. Distinct from listRecentDeposits which is the
+ *  operator-level global scrape. */
+export interface CustomerBalanceHistoryReceipt {
+  /** False when the sidecar's vision goal hasn't been implemented yet;
+   *  callers should treat empty history[] as "unknown, not authoritative"
+   *  in that case (and the commit graph's duplicate check passes through
+   *  with an audit note rather than fail-closing the write). */
+  endpointImplemented: boolean;
+  /** The customer phone the lookup was scoped to (echoed back for
+   *  forensic traceability). */
+  phone:               string;
+  sinceDays:           number;
+  /** Window end — ISO. The sidecar's clock; rows older than this should
+   *  not appear unless the date filter override allows it. */
+  asOf:                string;
+  /** Transactions in chronological order (oldest first). */
+  history:             CustomerBalanceHistoryRow[];
+  /** Best-effort scrape diagnostics. */
+  visionSteps:         number;
+  error:               string | null;
+}
+
 /** Returned by iwcsFullLogin. Re-establishes the sidecar's persistent
  *  Citrix session end-to-end: StoreFront login → wfica on Xvfb → IWCS
  *  login via vision. Used by the self-healing wrapper when a verify or
@@ -260,6 +310,24 @@ export interface IwcsDriver {
    *  is smaller. The sidecar's vision agent navigates to IWCS's deposit
    *  history view; this can take 10-30 seconds. */
   listRecentDeposits(opts: { sinceDays: number }): Promise<ListRecentDepositsReceipt>;
+
+  /** Per-customer Balance history scrape (Travis 2026-05-18 directive).
+   *  Reads IWCS's per-customer ledger view — the inline "Balance history"
+   *  button on the customer detail page (`/iwcs/jsps/cs/profile/details.faces`)
+   *  — for the last `sinceDays` days.
+   *
+   *  This is the cheap operational substitute for the architecturally-
+   *  blocked global `listRecentDeposits`: the global Logs surface
+   *  requires hover-only navigation, but the per-customer Balance history
+   *  is a plain inline button reachable from the page `verifyCustomer`
+   *  already lands us on. Used by the commit graph's `checkAlreadyDoneManually`
+   *  node to detect deposits Carlos has already processed manually —
+   *  those would otherwise become double-credits when the bot writes
+   *  on top.
+   *
+   *  Read-only — no IWCS state mutates. Vision-agent driven; expect
+   *  10-30s wall time per call. */
+  listCustomerBalanceHistory(args: { phone: string; sinceDays: number }): Promise<CustomerBalanceHistoryReceipt>;
 }
 
 // ─── The not-yet-implemented production default ────────────────────────────
@@ -354,6 +422,20 @@ export class NotImplementedDriver implements IwcsDriver {
       error:               NOT_IMPLEMENTED_REASON,
     };
   }
+  async listCustomerBalanceHistory(args: { phone: string; sinceDays: number }): Promise<CustomerBalanceHistoryReceipt> {
+    // Degrade cleanly. The commit-graph node interprets endpointImplemented=false
+    // as "unknown — pass through with an audit note" so the graph still
+    // operates in shadow / NotImplemented mode without erroring on every row.
+    return {
+      endpointImplemented: false,
+      phone:               args.phone,
+      sinceDays:           args.sinceDays,
+      asOf:                new Date().toISOString(),
+      history:             [],
+      visionSteps:         0,
+      error:               NOT_IMPLEMENTED_REASON,
+    };
+  }
 }
 
 // ─── Default resolver ──────────────────────────────────────────────────────
@@ -396,6 +478,8 @@ export const issueVoucher    = (args: IssueVoucherArgs)    => resolveIwcsDriver(
 export const roleCheck       = (testPhone: string)         => resolveIwcsDriver().roleCheck(testPhone);
 export const iwcsFullLogin   = ()                          => resolveIwcsDriver().iwcsFullLogin();
 export const listRecentDeposits = (opts: { sinceDays: number }) => resolveIwcsDriver().listRecentDeposits(opts);
+export const listCustomerBalanceHistory = (args: { phone: string; sinceDays: number }) =>
+  resolveIwcsDriver().listCustomerBalanceHistory(args);
 
 // ─── Self-healing wrappers ─────────────────────────────────────────────────
 //

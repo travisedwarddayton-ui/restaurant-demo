@@ -2333,6 +2333,239 @@ def list_recent_deposits(
     )
 
 
+# ─── /customer-balance-history — per-customer pre-write duplicate check ──
+#
+# Travis 2026-05-18 directive. The TS deposit-graph's `check_already_done`
+# node calls this BEFORE the irreversible IWCS write to detect deposits
+# Carlos has already processed manually. Without this check, the bot
+# would stack a second credit on top of a manual one — a double-credit
+# the strict-zero balance-drift check cannot catch (two correct writes
+# both pass independently).
+#
+# Architectural note: the global /list-recent-deposits surface is hover-
+# blocked (Logs top-nav dropdown requires mouse hover the vision agent
+# doesn't have). The per-customer Balance history is reachable via a
+# plain INLINE button on the customer detail page (no hover) — see
+# 2026-04-22 walkthrough frame 564. This endpoint navigates to the
+# customer via phone search, then clicks that inline button, applies
+# the default Receipt + last-30d filter, and reads the result table.
+
+class CustomerBalanceHistoryRequest(BaseModel):
+    phone: str = Field(
+        ...,
+        min_length=7, max_length=20,
+        description="Customer phone — digits and/or dashes. The vision agent "
+                    "normalizes to digits before searching IWCS.",
+    )
+    since_days: int = Field(
+        default=7,
+        ge=1, le=90,
+        description="Look-back window for the date filter. The commit-graph "
+                    "duplicate check uses 7 by default — proposals older than "
+                    "a week shouldn't be approved without operator review anyway.",
+    )
+
+
+class CustomerBalanceHistoryRow(BaseModel):
+    posted_at:         Optional[str] = None      # ISO 8601 or "YYYY-MM-DD HH:MM"
+    amount:            Optional[float] = None    # USD, signed (positive = credit)
+    transaction_class: Optional[str] = None      # "Receipt", "Adjust", "Withdraw", etc.
+    transaction_type:  Optional[str] = None      # "MFCM Top up of credit account - manual" etc.
+    ledger_ref:        Optional[str] = None      # IWCS journal id if shown
+    operator_memo:     Optional[str] = None      # the Notes column (carries our idempotencyKey)
+
+
+class CustomerBalanceHistoryResponse(BaseModel):
+    endpoint_implemented: bool                   # always True from this endpoint
+    phone:                str
+    since_days:           int
+    as_of:                str                    # ISO timestamp
+    history:              list[CustomerBalanceHistoryRow]
+    vision_steps:         int
+    error:                Optional[str] = None
+
+
+_CUSTOMER_BALANCE_HISTORY_RESULT_SCHEMA: dict = {
+    "type": "object",
+    "required": ["history"],
+    "properties": {
+        "history": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "posted_at":         {"type": ["string", "null"]},
+                    "amount":            {"type": ["number", "null"]},
+                    "transaction_class": {"type": ["string", "null"]},
+                    "transaction_type":  {"type": ["string", "null"]},
+                    "ledger_ref":        {"type": ["string", "null"]},
+                    "operator_memo":     {"type": ["string", "null"]},
+                },
+                "additionalProperties": False,
+            },
+        },
+        "error": {"type": ["string", "null"]},
+    },
+    "additionalProperties": False,
+}
+
+
+def _customer_balance_history_goal(phone: str, since_days: int) -> str:
+    return (
+        f"GOAL: Read the IWCS *per-customer* Balance history for phone {phone} "
+        f"over the last {since_days} days and return a structured list of "
+        "transactions. READ-ONLY — never click 'Adjust Balance', 'Save', "
+        "'Submit', 'New', 'Edit', or any button that would mutate state.\n"
+        "\n"
+        "── CRITICAL CONTEXT ──\n"
+        "The CALLER will use the result to decide whether a pending deposit "
+        "has ALREADY been processed manually by an operator. False-positives "
+        "(reporting transactions that aren't really there) are safer than "
+        "false-negatives (missing transactions that ARE there): a false-positive "
+        "merely delays a deposit for human review; a false-negative causes a "
+        "DOUBLE-CREDIT to the customer.\n"
+        "\n"
+        "── NAVIGATION ──\n"
+        f"1. Take a screenshot. If you are NOT on a customer detail page for "
+        f"phone {phone}:\n"
+        "   a. Click the 'Search' tab in the top blue nav (Search | Profile | "
+        "Wallet | Products | Logs).\n"
+        f"   b. Find the phone search field and type {phone}.\n"
+        "   c. Click the search/find button. If multiple matches, click the "
+        "first row.\n"
+        f"   d. Confirm the customer detail page loaded — URL should contain "
+        "'/cs/profile/details.faces' and the customer panel at top-left should "
+        f"show the matching phone or account.\n"
+        "2. From the customer detail page, find the inline 'Balance history' "
+        "BUTTON next to the customer panel. It is a plain button — NOT the "
+        "Wallet menu dropdown. There is also a 'Balance history' menu item "
+        "under Wallet → Balance history; either path works, but the inline "
+        "button is more reliable.\n"
+        "3. Click 'Balance history'. The filter form should appear with these "
+        "defaults: Transaction class=Receipt, Value date from/to=last 30 days. "
+        f"The defaults are fine — do NOT modify them unless the {since_days}-"
+        "day window requires a narrower range.\n"
+        "4. Click the 'Search' button (NOT 'Clear').\n"
+        "5. Wait for the result table to render (wait_ms(2000) then fresh "
+        "screenshot).\n"
+        "6. Read each row from the result table. Common columns: date/time, "
+        "transaction class, transaction type, amount, ledger ref, notes/memo. "
+        "If the table shows 'Found no records', return an empty array.\n"
+        "7. For each row extract:\n"
+        "     posted_at:         timestamp (ISO 8601 preferred, or "
+        "'YYYY-MM-DD HH:MM' / 'MM/DD/YYYY HH:MM AM/PM' which the caller "
+        "normalizes)\n"
+        "     amount:            USD as a number, signed (positive credits, "
+        "negative debits/withdrawals)\n"
+        "     transaction_class: e.g. 'Receipt', 'Withdraw', 'Adjust'\n"
+        "     transaction_type:  e.g. 'MFCM Top up of credit account - manual'\n"
+        "     ledger_ref:        the journal/transaction ID column if shown\n"
+        "     operator_memo:     the Notes/Memo/Description column text "
+        "verbatim. CRITICAL — caller substring-matches it for our "
+        "idempotency key (WININ-yyyymmdd-<12hex>).\n"
+        "8. Call done() with the structured array.\n"
+        "\n"
+        "If the customer is not found at all (phone returns zero search "
+        "results), call done() with {\"history\": [], "
+        "\"error\": \"customer not found\"}.\n"
+        "If you can find the customer but cannot reach the Balance history "
+        "view after 3 attempts, call done() with {\"history\": [], "
+        "\"error\": \"balance history view not reachable — describe what "
+        "you see\"}.\n"
+        "\n"
+        "Result schema:\n"
+        "  history: array of {posted_at?, amount?, transaction_class?, "
+        "transaction_type?, ledger_ref?, operator_memo?}\n"
+        "  error:   null on success, error text on failure\n"
+        "\n"
+        "DO NOT click action buttons, edit links, or 'View detail' that "
+        "would navigate to a write surface. Read amount fields carefully "
+        "— this is accounting data, and the caller's deposit decision "
+        "depends on the cents being exact."
+    )
+
+
+@app.post("/customer-balance-history", response_model=CustomerBalanceHistoryResponse)
+def customer_balance_history(
+    req: CustomerBalanceHistoryRequest,
+    authorization: Optional[str] = Header(default=None),
+) -> CustomerBalanceHistoryResponse:
+    """Read the per-customer IWCS Balance history. Used by the TS commit
+    graph's checkAlreadyDoneManually node BEFORE the irreversible IWCS
+    write to detect deposits Carlos has already processed manually.
+
+    Session must already be warm via /iwcs-full-login; auto-relogin is
+    the TS layer's responsibility."""
+    _check_auth(authorization)
+    AuthFailureLatch.check()
+
+    from datetime import datetime, timezone
+    as_of = datetime.now(timezone.utc).isoformat()
+    phone_digits = "".join(ch for ch in req.phone if ch.isdigit())
+
+    page = XvfbPage(display=":99", viewport=(1920, 1080))
+    titles = page.list_windows()
+    iwcs_visible = any("Integrated Wallet" in t for t in titles)
+    if not iwcs_visible:
+        return CustomerBalanceHistoryResponse(
+            endpoint_implemented=True,
+            phone=phone_digits,
+            since_days=req.since_days,
+            as_of=as_of,
+            history=[],
+            vision_steps=0,
+            error="session not warm — run /iwcs-full-login first",
+        )
+
+    try:
+        agent = VisionAgent(model="claude-opus-4-7", effort="high", max_steps=40)
+        result = agent.run(
+            page=page,
+            goal=_customer_balance_history_goal(phone_digits, req.since_days),
+            result_schema=_CUSTOMER_BALANCE_HISTORY_RESULT_SCHEMA,
+            read_only=True,
+            initial_screenshot=True,
+        )
+    except VisionAgentError as err:
+        log.exception("customer-balance-history: vision agent failed")
+        return CustomerBalanceHistoryResponse(
+            endpoint_implemented=True,
+            phone=phone_digits,
+            since_days=req.since_days,
+            as_of=as_of,
+            history=[],
+            vision_steps=0,
+            error=f"vision agent: {err}",
+        )
+
+    raw = result.result.get("history") or []
+    out: list[CustomerBalanceHistoryRow] = []
+    for row in raw:
+        # Defensive normalization — amount as float, all strings nullable.
+        try:
+            amount = float(row.get("amount")) if row.get("amount") is not None else None
+        except (TypeError, ValueError):
+            amount = None
+        out.append(CustomerBalanceHistoryRow(
+            posted_at=         row.get("posted_at"),
+            amount=            amount,
+            transaction_class= row.get("transaction_class"),
+            transaction_type=  row.get("transaction_type"),
+            ledger_ref=        row.get("ledger_ref"),
+            operator_memo=     row.get("operator_memo"),
+        ))
+
+    return CustomerBalanceHistoryResponse(
+        endpoint_implemented=True,
+        phone=phone_digits,
+        since_days=req.since_days,
+        as_of=as_of,
+        history=out,
+        vision_steps=result.steps,
+        error=result.result.get("error"),
+    )
+
+
 # ─── ConfigError surfacing ───────────────────────────────────────────────────
 
 @app.exception_handler(ConfigError)

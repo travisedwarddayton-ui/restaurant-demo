@@ -30,6 +30,7 @@ import type {
   SidecarHealth,
   IwcsFullLoginReceipt,
   ListRecentDepositsReceipt,
+  CustomerBalanceHistoryReceipt,
   ExecuteDepositArgs,
   IssueVoucherArgs,
 } from './iwcs-driver.js';
@@ -267,6 +268,54 @@ export class CitrixSidecarDriver implements IwcsDriver {
       if (err instanceof SidecarHttpError) throw err;
       if (err instanceof SidecarTransportError) throw err;
       throw new SidecarTransportError('/list-recent-deposits', err);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async listCustomerBalanceHistory(args: { phone: string; sinceDays: number }): Promise<CustomerBalanceHistoryReceipt> {
+    // Bigger timeout for the per-customer scrape: vision-agent has to
+    // click the inline "Balance history" button on the customer detail
+    // page, set the filter, click Search, then read the result rows.
+    // Typically 15-45s. Travis 2026-05-18: critical for the commit
+    // graph's pre-write duplicate check — without it, the bot risks
+    // double-crediting customers Carlos has processed manually.
+    const url = `${this.baseUrl}/customer-balance-history`;
+    const headers: Record<string, string> = {
+      Accept:        'application/json',
+      'Content-Type':'application/json',
+      Authorization: `Bearer ${this.token}`,
+    };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 120_000);
+    try {
+      const resp = await this.fetchImpl(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ phone: args.phone, since_days: args.sinceDays }),
+        signal: controller.signal,
+      });
+      const text = await resp.text();
+      if (!resp.ok) throw new SidecarHttpError('/customer-balance-history', resp.status, text);
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(text) as Record<string, unknown>;
+      } catch (jsonErr) {
+        throw new SidecarTransportError('/customer-balance-history',
+          new Error(`response was not JSON (status ${resp.status}): ${text.slice(0, 200)}`));
+      }
+      // Top-level keys: snake → camel via normalizeKeys. The embedded
+      // history[] rows are also snake-keyed by the Python side, so we
+      // re-normalize each one.
+      const norm = normalizeKeys<CustomerBalanceHistoryReceipt>(parsed);
+      const history = Array.isArray((norm as any).history)
+        ? (norm as any).history.map((r: any) => normalizeKeys(r))
+        : [];
+      return { ...norm, history } as CustomerBalanceHistoryReceipt;
+    } catch (err) {
+      if (err instanceof SidecarHttpError) throw err;
+      if (err instanceof SidecarTransportError) throw err;
+      throw new SidecarTransportError('/customer-balance-history', err);
     } finally {
       clearTimeout(timer);
     }

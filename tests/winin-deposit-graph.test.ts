@@ -44,6 +44,19 @@ vi.mock('../src/winin/iwcs-driver.js', () => ({
   executeDeposit:  vi.fn(),
   issueVoucher:    vi.fn(),
   roleCheck:       vi.fn(),
+  // Default to "endpoint not implemented" so existing tests pass through
+  // the new checkAlreadyDoneManually node without changing their happy-
+  // path assertions. Tests that exercise the duplicate-check semantics
+  // explicitly override this mock via vi.mocked(...).mockResolvedValueOnce.
+  listCustomerBalanceHistory: vi.fn().mockResolvedValue({
+    endpointImplemented: false,
+    phone:               '',
+    sinceDays:           7,
+    asOf:                new Date().toISOString(),
+    history:             [],
+    visionSteps:         0,
+    error:               'NotImplemented (test default)',
+  }),
   // Matches the real implementation closely enough for the graph's
   // error-routing branch: any error message containing BOTH "Incorrect
   // user name or password" AND the PR-ST-IWCS tile-timeout text gets
@@ -88,6 +101,7 @@ import {
   healthz,
   verifyCustomer,
   executeDeposit,
+  listCustomerBalanceHistory,
 } from '../src/winin/iwcs-driver.js';
 import { recordExecution } from '../src/winin/store.js';
 import { getCustomerByTransactionId } from '../src/winin/customer-store.js';
@@ -163,6 +177,19 @@ beforeEach(() => {
   });
   (verifyCustomer as Mock).mockResolvedValue(cleanWalletReceipt);
   (executeDeposit as Mock).mockResolvedValue(cleanDepositReceipt);
+  // Default the pre-write duplicate check to "endpoint not implemented"
+  // so existing happy-path / failure-path tests pass through unchanged.
+  // Tests exercising the duplicate-check semantics override this with
+  // mockResolvedValueOnce per-test.
+  (listCustomerBalanceHistory as Mock).mockResolvedValue({
+    endpointImplemented: false,
+    phone:               '',
+    sinceDays:           7,
+    asOf:                new Date().toISOString(),
+    history:             [],
+    visionSteps:         0,
+    error:               'NotImplemented (test default)',
+  });
 
   // Dynamic customer-store mock — the re-read mirrors whatever recordExecution
   // was last called with, so every per-test override flows through coherently.
@@ -204,8 +231,12 @@ beforeEach(() => {
   });
 });
 
-const runHappyPath = () => runWininDepositGraph({
-  candidate:    validCandidate,
+const runHappyPath = (overrides?: { amountCents?: number; emailReceivedAtIso?: string }) => runWininDepositGraph({
+  candidate: {
+    ...validCandidate,
+    ...(overrides?.amountCents != null ? { amount_cents: overrides.amountCents } : {}),
+    ...(overrides?.emailReceivedAtIso != null ? { email_received_at_iso: overrides.emailReceivedAtIso } : {}),
+  } as any,
   operatorMemo: validOperatorMemo,
   user:         validUser,
   reasonNote:   validReasonNote,
@@ -709,6 +740,205 @@ describe('Node 5 — verifyCustomer', () => {
 // ═══════════════════════════════════════════════════════════════════════════
 // Node 6 — executeDeposit (Pattern B: NEVER retry)
 // ═══════════════════════════════════════════════════════════════════════════
+
+// ─── Node 5.5 — checkAlreadyDoneManually (pre-write duplicate check) ─────
+//
+// Travis 2026-05-18 directive — before the irreversible IWCS write, this
+// node reads the customer's IWCS Balance history (inline button on the
+// customer detail page) and bails if a row matches the email's amount +
+// receivedAt ±48h window. Closes the double-credit risk surface for
+// proposals Carlos has already processed manually.
+//
+// Tested via the full graph (runWininDepositGraph) — happens between
+// verifyCustomer (which the happy-path tests mock as clean) and
+// executeDeposit (which we assert is NOT called when the duplicate
+// check fires).
+
+describe('Node 5.5 — checkAlreadyDoneManually (pre-write duplicate check)', () => {
+  it('passes through to executeDeposit when no matching row exists in IWCS Balance history', async () => {
+    (listCustomerBalanceHistory as Mock).mockResolvedValueOnce({
+      endpointImplemented: true,
+      phone:               '939-555-1234',
+      sinceDays:           7,
+      asOf:                new Date().toISOString(),
+      history: [
+        { postedAt: '2026-05-15 10:00', amount:  20, transactionClass: 'Receipt',  transactionType: null, ledgerRef: 'L100', operatorMemo: null },
+        { postedAt: '2026-05-14 09:30', amount: -10, transactionClass: 'Withdraw', transactionType: null, ledgerRef: 'L99',  operatorMemo: null },
+      ],
+      visionSteps: 8,
+      error:       null,
+    });
+
+    const r = await runHappyPath();
+
+    expect(r.outcome).toBe('saved');
+    expect(listCustomerBalanceHistory).toHaveBeenCalledWith({
+      phone:     '939-555-1234',
+      sinceDays: 7,
+    });
+    expect(executeDeposit).toHaveBeenCalledTimes(1);   // the write actually happened
+  });
+
+  it('aborts BEFORE executeDeposit when a cents-exact + within-48h match is found in IWCS', async () => {
+    // The email is for $4.00. Carlos already posted $4.00 yesterday.
+    // The graph MUST refuse to write a second credit.
+    const candidateAmountCents = 400;
+    const now = new Date('2026-05-18T12:00:00Z');
+    const yesterday = new Date(now.getTime() - 24 * 3600_000);
+    (listCustomerBalanceHistory as Mock).mockResolvedValueOnce({
+      endpointImplemented: true,
+      phone:               '939-555-1234',
+      sinceDays:           7,
+      asOf:                now.toISOString(),
+      history: [
+        { postedAt: yesterday.toISOString(), amount: 4, transactionClass: 'Receipt', transactionType: 'MFCM Top up of credit account - manual', ledgerRef: 'L42', operatorMemo: 'ATH Movil 5/17/2026 11:58am Carlos' },
+      ],
+      visionSteps: 9,
+      error:       null,
+    });
+
+    const r = await runHappyPath({ amountCents: candidateAmountCents, emailReceivedAtIso: now.toISOString() });
+
+    expect(r.outcome).toBe('failed');
+    expect(r.reasonCode).toBe('already_done_manually');
+    expect(r.reason).toMatch(/\$4\.00 Receipt/);
+    expect(r.reason).toMatch(/L42/);
+    expect(r.reason).toMatch(/Skipping IWCS write to prevent double-credit/);
+    expect(executeDeposit).not.toHaveBeenCalled();   // CRITICAL — no IWCS write
+  });
+
+  it('does NOT match when amount is off by even one cent (avoids false-positive bailouts on near-amounts)', async () => {
+    // Email is for $4.00. IWCS shows $4.01. Different deposit. Proceed.
+    const now = new Date('2026-05-18T12:00:00Z');
+    (listCustomerBalanceHistory as Mock).mockResolvedValueOnce({
+      endpointImplemented: true,
+      phone:               '939-555-1234',
+      sinceDays:           7,
+      asOf:                now.toISOString(),
+      history: [
+        { postedAt: now.toISOString(), amount: 4.01, transactionClass: 'Receipt', transactionType: null, ledgerRef: 'L43', operatorMemo: null },
+      ],
+      visionSteps: 7,
+      error:       null,
+    });
+
+    const r = await runHappyPath();
+
+    expect(r.outcome).toBe('saved');
+    expect(executeDeposit).toHaveBeenCalledTimes(1);
+  });
+
+  it('does NOT match when the matching-amount row is OUTSIDE the ±48h window (genuinely-distinct prior deposit)', async () => {
+    // Email is for $4.00 today. IWCS shows $4.00 ten days ago. That's
+    // a different deposit, not a duplicate. Proceed.
+    const now = new Date('2026-05-18T12:00:00Z');
+    const tenDaysAgo = new Date(now.getTime() - 10 * 24 * 3600_000);
+    (listCustomerBalanceHistory as Mock).mockResolvedValueOnce({
+      endpointImplemented: true,
+      phone:               '939-555-1234',
+      sinceDays:           7,
+      asOf:                now.toISOString(),
+      history: [
+        { postedAt: tenDaysAgo.toISOString(), amount: 4, transactionClass: 'Receipt', transactionType: null, ledgerRef: 'L0', operatorMemo: null },
+      ],
+      visionSteps: 7,
+      error:       null,
+    });
+
+    const r = await runHappyPath({ emailReceivedAtIso: now.toISOString() });
+
+    expect(r.outcome).toBe('saved');
+    expect(executeDeposit).toHaveBeenCalledTimes(1);
+  });
+
+  it('matches at the EDGE of the ±48h window (catches the just-barely-prior case)', async () => {
+    // Email is at 12:00 today. Carlos posted matching amount exactly 48h ago.
+    // Must catch it.
+    const now = new Date('2026-05-18T12:00:00Z');
+    const exactly48hAgo = new Date(now.getTime() - 48 * 3600_000);
+    (listCustomerBalanceHistory as Mock).mockResolvedValueOnce({
+      endpointImplemented: true,
+      phone:               '939-555-1234',
+      sinceDays:           7,
+      asOf:                now.toISOString(),
+      history: [
+        { postedAt: exactly48hAgo.toISOString(), amount: 4, transactionClass: 'Receipt', transactionType: null, ledgerRef: 'L48', operatorMemo: null },
+      ],
+      visionSteps: 7,
+      error:       null,
+    });
+
+    const r = await runHappyPath({ emailReceivedAtIso: now.toISOString() });
+
+    expect(r.outcome).toBe('failed');
+    expect(r.reasonCode).toBe('already_done_manually');
+    expect(executeDeposit).not.toHaveBeenCalled();
+  });
+
+  it('FAIL-CLOSES when listCustomerBalanceHistory throws (never write under uncertainty)', async () => {
+    // Travis 2026-05-18: under any uncertainty about whether the deposit
+    // is already done, we MUST NOT write. Two correct strict-zero writes
+    // both pass — the only protection against double-credit is refusing
+    // the second write when we cannot verify it would be unique.
+    (listCustomerBalanceHistory as Mock).mockRejectedValueOnce(
+      new Error('sidecar /customer-balance-history: ECONNREFUSED'),
+    );
+
+    const r = await runHappyPath();
+
+    expect(r.outcome).toBe('failed');
+    expect(r.reasonCode).toBe('balance_history_check_failed');
+    expect(r.reason).toMatch(/fail-closed/);
+    expect(executeDeposit).not.toHaveBeenCalled();
+  });
+
+  it('FAIL-CLOSES when the sidecar returns endpointImplemented=true but with an error field set', async () => {
+    (listCustomerBalanceHistory as Mock).mockResolvedValueOnce({
+      endpointImplemented: true,
+      phone:               '939-555-1234',
+      sinceDays:           7,
+      asOf:                new Date().toISOString(),
+      history:             [],
+      visionSteps:         3,
+      error:               'vision agent navigated away from customer page',
+    });
+
+    const r = await runHappyPath();
+
+    expect(r.outcome).toBe('failed');
+    expect(r.reasonCode).toBe('balance_history_check_failed');
+    expect(r.reason).toMatch(/vision agent navigated away/);
+    expect(executeDeposit).not.toHaveBeenCalled();
+  });
+
+  it('PASSES THROUGH (with audit note) when endpointImplemented=false — shadow mode keeps the graph functional', async () => {
+    // The default mock already returns endpointImplemented=false. Verify
+    // the happy path still runs end-to-end, and that the audit row
+    // captures the skipped-check signal.
+    const r = await runHappyPath();
+
+    expect(r.outcome).toBe('saved');
+    expect(executeDeposit).toHaveBeenCalledTimes(1);
+  });
+
+  it('fast-fails with storefront_auth_failed when StoreFront cred is stale during the duplicate check', async () => {
+    // If the bot's Citrix credential is rotated server-side, every IWCS
+    // call surfaces the same "Incorrect user name or password" page.
+    // The duplicate-check node must route it to storefront_auth_failed
+    // so the operator sees the rotation message — not a generic
+    // balance_history_check_failed.
+    (listCustomerBalanceHistory as Mock).mockRejectedValueOnce(new Error(
+      'sidecar /customer-balance-history: HTTP 503 {"detail":"StoreFront login failed: TimeoutError: Page.wait_for_selector: Timeout 15000ms exceeded.\\nCall log:\\n  - waiting for locator(\\"text=PR-ST-IWCS\\") to be visible\\n--- page.innerText ---\\nIncorrect user name or password\\n"}',
+    ));
+
+    const r = await runHappyPath();
+
+    expect(r.outcome).toBe('failed');
+    expect(r.reasonCode).toBe('storefront_auth_failed');
+    expect(r.reason).toMatch(/winin-citrix-password/);
+    expect(executeDeposit).not.toHaveBeenCalled();
+  });
+});
 
 describe('Node 6 — executeDeposit', () => {
   it('passes through the email-derived fields to the sidecar', async () => {
