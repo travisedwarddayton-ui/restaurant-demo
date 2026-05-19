@@ -226,12 +226,20 @@ class WalletResponse(BaseModel):
 
 class DepositRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    phone:         str   = Field(..., min_length=1)
-    amount:        float = Field(..., gt=0)
-    note:          Optional[str] = None
-    external_ref:  Optional[str] = None
-    max_amount:    Optional[float] = Field(None, gt=0)
-    screenshot:    Optional[str]   = None   # filename hint, written under WININ_SCREENSHOTS_DIR
+    phone:           str   = Field(..., min_length=1)
+    amount:          float = Field(..., gt=0)
+    note:            Optional[str] = None
+    external_ref:    Optional[str] = None
+    max_amount:      Optional[float] = Field(None, gt=0)
+    screenshot:      Optional[str]   = None   # filename hint, written under WININ_SCREENSHOTS_DIR
+    # Cross-system idempotency key from the TS deposit-graph's audit row.
+    # Travis 2026-05-19: the TS driver sends this for traceability; the
+    # sidecar currently logs+embeds it in the IWCS Notes field via the
+    # downstream `note` plumbing but doesn't act on it directly until
+    # Phase B (/find-deposit needs to look up IWCS rows by this exact
+    # key). Accepting the field here keeps the contract explicit and
+    # prevents extra=forbid from 422-ing the /deposit call.
+    idempotency_key: Optional[str] = None
 
 
 class DepositResponse(BaseModel):
@@ -456,8 +464,15 @@ def verify(
         )
 
     # Run the vision agent on the SAME goal as /iwcs-customer-lookup.
+    # Travis 2026-05-19: was hardcoded max_steps=25 since the 2026-05-14
+    # rewrite — too tight once IWCS UI started requiring more clicks.
+    # Now env-configurable with a generous default; tune via env if needed.
     try:
-        agent = VisionAgent(model="claude-opus-4-7", effort="high", max_steps=25)
+        agent = VisionAgent(
+            model="claude-opus-4-7",
+            effort="high",
+            max_steps=int(os.environ.get("WININ_VERIFY_MAX_STEPS", "100")),
+        )
         result = agent.run(
             page=page,
             goal=_customer_lookup_goal(phone),
@@ -479,6 +494,7 @@ def verify(
     can_log_on         = r.get("can_log_on")
     excluded_areas     = r.get("excluded_areas")
     suspension         = r.get("suspension")
+    failed_clawbacks   = r.get("failed_clawbacks")     # Travis 2026-05-19: now actually read
     verification_state = r.get("verification_state")
 
     # Construct a minimal Wallet shape for the compliance computation.
@@ -494,7 +510,7 @@ def verify(
     wallet.can_log_on         = can_log_on
     wallet.excluded_areas     = excluded_areas
     wallet.suspension         = suspension
-    wallet.failed_clawbacks   = None     # /iwcs-customer-lookup doesn't scrape this; null is safe (compliance gate treats None as "no data")
+    wallet.failed_clawbacks   = failed_clawbacks
     wallet.verification_state = verification_state
     wallet.language           = None
 
@@ -511,10 +527,149 @@ def verify(
         can_log_on=can_log_on,
         excluded_areas=excluded_areas,
         suspension=suspension,
-        failed_clawbacks=None,
+        failed_clawbacks=failed_clawbacks,
         verification_state=verification_state,
         language=None,
         compliance_block=block,
+    )
+
+
+# ─── /deposit result schema + goal text (Xvfb path, 2026-05-19) ─────────────
+
+_DEPOSIT_XVFB_RESULT_SCHEMA: dict = {
+    "type": "object",
+    "properties": {
+        "balance_before": {
+            "type": ["number", "null"],
+            "description": "Wallet balance the canvas displays BEFORE you click the Submit/Confirm button on the Adjust Balance form. Read it as a number (no $ sign). Null if you cannot read it.",
+        },
+        "balance_after": {
+            "type": ["number", "null"],
+            "description": "Wallet balance the canvas displays AFTER the submit lands. Read it as a number (no $ sign). Null if you cannot read it.",
+        },
+        "submitted": {
+            "type": "boolean",
+            "description": "True only if you actually clicked the final Submit/Confirm button on the Adjust Balance form. False if the form was opened but never confirmed.",
+        },
+        "confirmation_text": {
+            "type": ["string", "null"],
+            "description": "Verbatim text of any success banner the canvas shows after the submit. Null if no such text appears.",
+        },
+        "ledger_ref": {
+            "type": ["string", "null"],
+            "description": "IWCS journal entry / transaction reference number shown on the post-submit confirmation (Transaction ID, Reference, Journal #, etc.). Return verbatim or null.",
+        },
+        "error_text": {
+            "type": ["string", "null"],
+            "description": "Verbatim text of any error/red-banner the canvas shows. Null if none.",
+        },
+        "notes": {
+            "type": "string",
+            "description": "One-sentence description of what you observed.",
+        },
+    },
+    "required": ["balance_before", "balance_after", "submitted", "confirmation_text", "ledger_ref", "error_text", "notes"],
+    "additionalProperties": False,
+}
+
+
+# Pinned to Carlos's 2026-04-22 walkthrough demo. If IWCS changes these
+# dropdown labels the deposit goal should refuse rather than guess.
+_ADJUST_BALANCE_TRANSACTION_CLASS = "Financial adjustment"
+_ADJUST_BALANCE_TRANSACTION_TYPE  = "MFCM Top up of credit account - manual"
+
+
+def _deposit_xvfb_goal(
+    *,
+    phone:        str,
+    amount:       float,
+    note:         Optional[str],
+    external_ref: Optional[str],
+) -> str:
+    """Vision-agent goal for the Xvfb-path /deposit. Mirrors the legacy
+    CitrixClient._build_deposit_goal contract but adapted for the fact
+    that the IWCS canvas is rendered via wfica on Xvfb (not Playwright's
+    HTML5 receiver), so the agent starts wherever IWCS currently is —
+    typically the customer detail page from a prior /verify or the
+    Balance-history view from a prior /customer-balance-history. The
+    agent navigates from current state to the Adjust Balance form."""
+    amount_str = f"{amount:.2f}"
+    tx_class   = _ADJUST_BALANCE_TRANSACTION_CLASS
+    tx_type    = _ADJUST_BALANCE_TRANSACTION_TYPE
+
+    # Reason field (only if note provided)
+    reason_step = ""
+    reason_invariant = ""
+    if note and note.strip():
+        n = note.strip()
+        reason_step = (
+            f"(5b) find the field labelled 'Reason' on the Adjust Balance form "
+            f"and type this exact string into it: \"{n}\". Do NOT modify any "
+            f"other text in that field. "
+        )
+        reason_invariant = f" The Reason field MUST contain \"{n}\" before step (6)."
+
+    # External reference field (only if provided)
+    ext_ref_step = ""
+    if external_ref and str(external_ref).strip():
+        e = str(external_ref).strip()
+        ext_ref_step = (
+            f"(5c) find the field labelled 'External reference' on the Adjust "
+            f"Balance form and type this exact string into it: \"{e}\". "
+        )
+
+    return (
+        f"Execute a wallet deposit of ${amount_str} for the IWCS customer "
+        f"with phone {phone}. You are currently somewhere inside IWCS "
+        f"(customer detail page, balance history, or the wallet overview).\n\n"
+        f"IWCS layout reminder — the IWCS application has a sub-navigation "
+        f"bar near the top with these tabs: Search | Profile | Wallet | "
+        f"Products | Logs. The 'Adjust Balance' button does NOT live on the "
+        f"Profile tab (Customer details). It lives on the 'Wallet' tab. "
+        f"If you are currently on the Profile or Customer-details view, you "
+        f"MUST click the 'Wallet' tab in the IWCS sub-navigation BEFORE you "
+        f"can see the Adjust Balance button.\n\n"
+        f"Steps:\n"
+        f"(1) If the current view is NOT showing customer {phone}, click into "
+        f"the customer-lookup field, type {phone}, and press Enter to load "
+        f"the customer's profile. If the customer is already loaded, skip.\n"
+        f"(1b) IMPORTANT — look at the IWCS sub-nav (Search | Profile | "
+        f"Wallet | Products | Logs). If you are NOT already on the 'Wallet' "
+        f"tab, click 'Wallet' in the sub-nav exactly once and wait for the "
+        f"wallet view to render. The Adjust Balance button is only visible "
+        f"on the Wallet tab.\n"
+        f"(2) Read and remember the CURRENT trading balance shown on the "
+        f"wallet banner — this is balance_before. Return it verbatim as a "
+        f"number.\n"
+        f"(3) Click the 'Adjust Balance' button on the Wallet tab exactly once.\n"
+        f"(4) On the Adjust Balance form, verify the 'Transaction class' "
+        f"dropdown shows \"{tx_class}\" and the 'Transaction type' dropdown "
+        f"shows \"{tx_type}\". If a dropdown shows something else, click it "
+        f"and select the matching label. If neither dropdown contains the "
+        f"expected option, call done() with submitted=false and error_text="
+        f"\"dropdown missing '{tx_class}' or '{tx_type}'\".\n"
+        f"(5) Find the amount/value field and type exactly: {amount_str}\n"
+        f"{reason_step}"
+        f"{ext_ref_step}"
+        f"(6) Click the final Submit/Confirm button on the Adjust Balance "
+        f"form exactly once.\n"
+        f"(7) Wait for the canvas to update, then read the NEW trading "
+        f"balance — this is balance_after. Also capture any confirmation "
+        f"banner text and any transaction reference / journal number shown.\n"
+        f"(8) Call done() with balance_before, balance_after, submitted=true, "
+        f"confirmation_text, ledger_ref (verbatim or null), error_text (null "
+        f"unless an error banner appeared).\n\n"
+        f"CRITICAL constraints:\n"
+        f"- Click 'Adjust Balance' and 'Submit/Confirm' AT MOST ONCE each. "
+        f"Wait for the UI to settle after each click — do not re-click if "
+        f"nothing seems to happen.\n"
+        f"- Do NOT click Cancel, Close, Logout, or any unrelated button.\n"
+        f"- The 'Transaction class' MUST equal \"{tx_class}\" and the "
+        f"'Transaction type' MUST equal \"{tx_type}\" before step (6).{reason_invariant}\n"
+        f"- If at any point the page is on Balance-history or some other "
+        f"non-deposit view, find the way back to the customer wallet "
+        f"overview (usually a 'Wallet' or 'Customer' tab/link) before "
+        f"attempting step (3)."
     )
 
 
@@ -523,65 +678,129 @@ def deposit(
     req: DepositRequest,
     authorization: Optional[str] = Header(default=None),
 ) -> DepositResponse:
-    """Execute one IWCS Adjust Balance deposit. This is the only
-    irreversible operation; the TS side wraps it in Pattern B (no
-    retry, post-condition verify by re-reading the balance). HTTP 200
-    means the response body is meaningful — semantic failure is carried
-    in the ``error`` field, NOT in the HTTP status."""
+    """Execute one IWCS Adjust Balance deposit. The only irreversible
+    operation in this service — TS-side wraps in Pattern B (no retry,
+    post-condition verify by re-reading balance). HTTP 200 means the
+    response body is meaningful; semantic failure rides on ``error``.
+
+    Travis 2026-05-19: rewritten to the XvfbPage + VisionAgent path,
+    same pattern as /verify and /customer-balance-history. The legacy
+    CitrixClient.deposit code path was dead in this deployment (IWCS
+    launches via .ica → wfica → Xvfb, not via Playwright's HTML5
+    receiver — so CitrixClient.launch_iwcs's expect_navigation
+    always timed out). The session must already be warm via
+    /iwcs-full-login; TS layer drives recovery."""
     _check_auth(authorization)
     AuthFailureLatch.check()
     cfg = _get_config()
     if not cfg.execute_enabled:
-        # Match the TS-side D9 posture exactly: refuse before touching IWCS.
         return DepositResponse(
             phone=req.phone, amount=req.amount,
             balance_before=None, balance_after=None,
             ledger_ref=None, evidence_path=None,
             error="execute disabled — WININ_EXECUTE_ENABLED is false on the sidecar",
         )
+
     max_amount = req.max_amount if req.max_amount is not None else cfg.max_deposit_amount
 
-    def _do() -> object:
-        client = _build_client_in_pw_thread()
-        return client.deposit(
-            req.phone, req.amount,
-            note=req.note,
-            external_ref=req.external_ref,
-            screenshot=req.screenshot,
-            max_amount=max_amount,
+    # Phone sanity
+    phone_digits = "".join(ch for ch in req.phone if ch.isdigit())
+    if len(phone_digits) < 7:
+        raise HTTPException(status_code=400, detail=f"phone too short: {req.phone!r}")
+
+    # Amount sanity
+    if not isinstance(req.amount, (int, float)) or req.amount <= 0:
+        raise HTTPException(status_code=400, detail=f"amount must be positive, got {req.amount!r}")
+    if req.amount > max_amount:
+        raise HTTPException(
+            status_code=400,
+            detail=f"amount {req.amount} exceeds max_amount {max_amount} — refusing",
         )
+    # Cents precision — IWCS deals in cents, no sub-cent.
+    if round(req.amount, 2) != req.amount:
+        raise HTTPException(
+            status_code=400,
+            detail=f"amount {req.amount} has sub-cent precision — round to cents first",
+        )
+
+    page = XvfbPage(display=":99", viewport=(1920, 1080))
+
+    titles = page.list_windows()
+    iwcs_visible = any("Integrated Wallet" in t for t in titles)
+    if not iwcs_visible:
+        log.warning("deposit: IWCS not visible on Xvfb (windows=%s)", titles)
+        raise HTTPException(
+            status_code=503,
+            detail="IWCS session not warm — call /iwcs-full-login first (windows=%s)" % titles,
+        )
+
+    log.info(
+        "deposit: phone=%s amount=%.2f (max=%.2f) idem=%s",
+        phone_digits, req.amount, max_amount, req.idempotency_key or "-",
+    )
+
+    # Travis 2026-05-19: replaced the freewheeling VisionAgent.run() loop
+    # with an explicit LangGraph subgraph (deposit_subgraph.py). The
+    # subgraph decomposes the deposit flow into 12 nodes — most are
+    # deterministic xdotool actions; vision is invoked only at the three
+    # read-from-screen boundaries (balance_before, form_visible,
+    # confirmation). Drops opus-call count from ~100 to ~4 per deposit
+    # and eliminates the IWCS hover-dropdown failure mode that bit the
+    # freewheel agent (single `click` couldn't keep :hover state alive).
+    from .deposit_subgraph import DEPOSIT_GRAPH, DepositState
+
+    initial: DepositState = {
+        "phone":           phone_digits,
+        "amount":          float(req.amount),
+        "note":            req.note,
+        "external_ref":    req.external_ref,
+        "idempotency_key": req.idempotency_key,
+        "page":            page,
+        "submitted":       False,
+        "error":           None,
+    }
 
     try:
-        outcome = _pw_call(_do)   # type: ignore[assignment]
-    except WriteOperationDisabled as err:
-        # Belt-and-suspenders for the case where the client was constructed
-        # read-only and a config change wasn't followed by a restart.
+        final_state: DepositState = DEPOSIT_GRAPH.invoke(initial)   # type: ignore[assignment]
+    except Exception as err:
+        log.exception("deposit: subgraph crashed for phone=%s", phone_digits)
+        # Subgraph crashed mid-flight — IWCS state is unknown. Surface the
+        # ambiguity; the TS Pattern-B verify will re-read the balance and
+        # either reconcile or flag drift.
         return DepositResponse(
-            phone=req.phone, amount=req.amount,
+            phone=phone_digits, amount=req.amount,
             balance_before=None, balance_after=None,
             ledger_ref=None, evidence_path=None,
-            error=f"write disabled: {err}",
+            error=f"subgraph crashed mid-flight: {err} — verify IWCS state before retry",
         )
-    except ValueError as err:
-        raise HTTPException(status_code=400, detail=str(err)) from err
-    except CitrixLoginError as err:
-        AuthFailureLatch.trip("deposit", str(err))
-        raise HTTPException(status_code=503, detail=f"auth failure on /deposit; worker disabled until restart: {err}") from err
-    except CitrixError as err:
-        log.warning("deposit: CitrixError for phone=%s: %s", req.phone, err)
-        raise HTTPException(status_code=502, detail=f"citrix error: {err}") from err
-    except Exception as err:
-        log.exception("deposit: unexpected error for phone=%s: %s", req.phone, err)
-        raise HTTPException(status_code=500, detail=f"internal error: {err}") from err
 
+    # Map subgraph terminal state → response.
+    bal_before = final_state.get("balance_before")
+    bal_after  = final_state.get("balance_after")
+    ledger_ref = final_state.get("ledger_ref")
+    submitted  = bool(final_state.get("submitted"))
+    error      = final_state.get("error")
+
+    # If the click_adjust_account node never fired (error before it),
+    # the deposit didn't happen — return cleanly.
+    if not submitted:
+        return DepositResponse(
+            phone=phone_digits, amount=req.amount,
+            balance_before=bal_before, balance_after=None,
+            ledger_ref=None, evidence_path=None,
+            error=error or "subgraph completed without submitting — no write performed",
+        )
+
+    # Strict-zero already enforced by the strict_zero_check subgraph node;
+    # if it found drift, error is populated.
     return DepositResponse(
-        phone=outcome.phone,
-        amount=outcome.amount,
-        balance_before=outcome.balance_before,
-        balance_after=outcome.balance_after,
-        ledger_ref=outcome.ledger_ref,
-        evidence_path=str(outcome.evidence_path) if outcome.evidence_path else None,
-        error=outcome.error,
+        phone=phone_digits,
+        amount=req.amount,
+        balance_before=bal_before,
+        balance_after=bal_after,
+        ledger_ref=ledger_ref,
+        evidence_path=None,
+        error=error,    # null on clean success
     )
 
 
@@ -1841,8 +2060,13 @@ def iwcs_full_login(
     page.wait_for_timeout(2_000)
 
     # ── Phase 4: vision agent drives the IWCS login ──
+    # Travis 2026-05-19: env-configurable; default raised from 20 to 60.
     try:
-        agent = VisionAgent(model="claude-opus-4-7", effort="high", max_steps=20)
+        agent = VisionAgent(
+            model="claude-opus-4-7",
+            effort="high",
+            max_steps=int(os.environ.get("WININ_LOGIN_MAX_STEPS", "60")),
+        )
         result = agent.run(
             page=page,
             goal=_iwcs_login_goal(iwcs_user, iwcs_pass),
@@ -1953,6 +2177,13 @@ _CUSTOMER_LOOKUP_RESULT_SCHEMA: dict = {
         "can_log_on":           {"type": ["boolean", "null"]},
         "excluded_areas":       {"type": ["string", "null"]},
         "suspension":           {"type": ["string", "null"]},
+        # Travis 2026-05-19: failed_clawbacks was missing from the schema
+        # and hardcoded to None in /verify — every deposit refused at the
+        # compliance gate. Adding it as a required-read field in the
+        # 'RS/PM' format (e.g. '0/0', '6/0'). The compliance gate refuses
+        # on null OR non-zero counts; both behaviors are correct, but the
+        # null path was permanently mis-firing.
+        "failed_clawbacks":     {"type": ["string", "null"]},
         "verification_state":   {"type": ["string", "null"]},
         "page":                 {"type": ["string", "null"]},
         "error":                {"type": ["string", "null"]},
@@ -1986,8 +2217,20 @@ def _customer_lookup_goal(phone: str) -> str:
         "  6. The Wallet page shows a banner with: Account number, Username, "
         "Full name, Date of birth, Email, Verification state, Partner, "
         "Account status, Can log on, Excluded areas, Suspension, Trading "
-        "balance (in USD), Promo balance (in USD), Credit limit (in USD).\n"
+        "balance (in USD), Promo balance (in USD), Credit limit (in USD), "
+        "and a line that reads 'Failed clawbacks (RS/PM): X/Y' where X "
+        "and Y are integers (commonly '0/0' for clean customers).\n"
         "  7. Read those fields and call done() with a structured result.\n"
+        "\n"
+        "CRITICAL — failed_clawbacks is a compliance-gating field. The line "
+        "'Failed clawbacks (RS/PM): X/Y' appears in the right-side column of "
+        "the customer-info panel (alongside Account status, Can log on, "
+        "Excluded areas, Suspension). Read the X/Y value VERBATIM into the "
+        "failed_clawbacks string field (e.g. '0/0', '6/0', '1/2'). DO NOT "
+        "set this to null unless the field is genuinely not visible on the "
+        "page after scrolling and a fresh screenshot — a null value causes "
+        "the upstream compliance gate to refuse the deposit, so guess only "
+        "if you are sure the line is missing.\n"
         "\n"
         "If the search produces 'No results' or an empty page, call done with "
         '{"found": false, "error": "no customer for phone <phone>"}.\n'
@@ -2002,6 +2245,7 @@ def _customer_lookup_goal(phone: str) -> str:
         "  can_log_on:          true if 'Can log on: yes'\n"
         "  excluded_areas:      string, may be empty\n"
         "  suspension:          string, may be empty\n"
+        "  failed_clawbacks:    'X/Y' verbatim from 'Failed clawbacks (RS/PM)' line — required\n"
         "  verification_state:  e.g. 'Done manually', 'Pending', etc\n"
         "  page:                'wallet' on success, 'search' on not-found\n"
         "  error:               null on success, error text otherwise\n"
@@ -2051,8 +2295,13 @@ def iwcs_customer_lookup(
         )
 
     # Run the vision agent
+    # Travis 2026-05-19: env-configurable; default raised from 25 to 100.
     try:
-        agent = VisionAgent(model="claude-opus-4-7", effort="high", max_steps=25)
+        agent = VisionAgent(
+            model="claude-opus-4-7",
+            effort="high",
+            max_steps=int(os.environ.get("WININ_LOOKUP_MAX_STEPS", "100")),
+        )
         result = agent.run(
             page=page,
             goal=_customer_lookup_goal(phone),
@@ -2277,8 +2526,13 @@ def list_recent_deposits(
             error="session not warm — run /iwcs-full-login first",
         )
 
+    # Travis 2026-05-19: env-configurable; default raised from 40 to 100.
     try:
-        agent = VisionAgent(model="claude-opus-4-7", effort="high", max_steps=40)
+        agent = VisionAgent(
+            model="claude-opus-4-7",
+            effort="high",
+            max_steps=int(os.environ.get("WININ_LIST_DEPOSITS_MAX_STEPS", "100")),
+        )
         result = agent.run(
             page=page,
             goal=_list_recent_deposits_goal(req.since_days),
@@ -2412,76 +2666,26 @@ _CUSTOMER_BALANCE_HISTORY_RESULT_SCHEMA: dict = {
 
 def _customer_balance_history_goal(phone: str, since_days: int) -> str:
     return (
-        f"GOAL: Read the IWCS *per-customer* Balance history for phone {phone} "
-        f"over the last {since_days} days and return a structured list of "
-        "transactions. READ-ONLY — never click 'Adjust Balance', 'Save', "
-        "'Submit', 'New', 'Edit', or any button that would mutate state.\n"
+        f"Look up customer {phone} and read their Balance history. READ-ONLY.\n"
         "\n"
-        "── CRITICAL CONTEXT ──\n"
-        "The CALLER will use the result to decide whether a pending deposit "
-        "has ALREADY been processed manually by an operator. False-positives "
-        "(reporting transactions that aren't really there) are safer than "
-        "false-negatives (missing transactions that ARE there): a false-positive "
-        "merely delays a deposit for human review; a false-negative causes a "
-        "DOUBLE-CREDIT to the customer.\n"
+        "Steps:\n"
+        f"1. If not already on customer {phone}'s detail page: click Search tab, "
+        f"type {phone}, hit Find. Pick the first matching row.\n"
+        "2. On the customer page, click the inline 'Balance history' button (not "
+        "the Wallet dropdown).\n"
+        "3. Form defaults are fine (Receipt, last 30d) — just click Search.\n"
+        "4. Read every visible row from the result table. If 'Found no records', "
+        "the table is empty — that's a valid result.\n"
+        "5. Call done() with {history: [...]} where each row has: posted_at, "
+        "amount (signed USD), transaction_class, transaction_type, ledger_ref, "
+        "operator_memo. Any field can be null if missing from the row.\n"
         "\n"
-        "── NAVIGATION ──\n"
-        f"1. Take a screenshot. If you are NOT on a customer detail page for "
-        f"phone {phone}:\n"
-        "   a. Click the 'Search' tab in the top blue nav (Search | Profile | "
-        "Wallet | Products | Logs).\n"
-        f"   b. Find the phone search field and type {phone}.\n"
-        "   c. Click the search/find button. If multiple matches, click the "
-        "first row.\n"
-        f"   d. Confirm the customer detail page loaded — URL should contain "
-        "'/cs/profile/details.faces' and the customer panel at top-left should "
-        f"show the matching phone or account.\n"
-        "2. From the customer detail page, find the inline 'Balance history' "
-        "BUTTON next to the customer panel. It is a plain button — NOT the "
-        "Wallet menu dropdown. There is also a 'Balance history' menu item "
-        "under Wallet → Balance history; either path works, but the inline "
-        "button is more reliable.\n"
-        "3. Click 'Balance history'. The filter form should appear with these "
-        "defaults: Transaction class=Receipt, Value date from/to=last 30 days. "
-        f"The defaults are fine — do NOT modify them unless the {since_days}-"
-        "day window requires a narrower range.\n"
-        "4. Click the 'Search' button (NOT 'Clear').\n"
-        "5. Wait for the result table to render (wait_ms(2000) then fresh "
-        "screenshot).\n"
-        "6. Read each row from the result table. Common columns: date/time, "
-        "transaction class, transaction type, amount, ledger ref, notes/memo. "
-        "If the table shows 'Found no records', return an empty array.\n"
-        "7. For each row extract:\n"
-        "     posted_at:         timestamp (ISO 8601 preferred, or "
-        "'YYYY-MM-DD HH:MM' / 'MM/DD/YYYY HH:MM AM/PM' which the caller "
-        "normalizes)\n"
-        "     amount:            USD as a number, signed (positive credits, "
-        "negative debits/withdrawals)\n"
-        "     transaction_class: e.g. 'Receipt', 'Withdraw', 'Adjust'\n"
-        "     transaction_type:  e.g. 'MFCM Top up of credit account - manual'\n"
-        "     ledger_ref:        the journal/transaction ID column if shown\n"
-        "     operator_memo:     the Notes/Memo/Description column text "
-        "verbatim. CRITICAL — caller substring-matches it for our "
-        "idempotency key (WININ-yyyymmdd-<12hex>).\n"
-        "8. Call done() with the structured array.\n"
+        "If customer not found: done() with {history: [], error: 'customer not found'}.\n"
+        "If you cannot get to Balance history: done() with {history: [], "
+        "error: 'balance history not reachable: <what you see>'}.\n"
         "\n"
-        "If the customer is not found at all (phone returns zero search "
-        "results), call done() with {\"history\": [], "
-        "\"error\": \"customer not found\"}.\n"
-        "If you can find the customer but cannot reach the Balance history "
-        "view after 3 attempts, call done() with {\"history\": [], "
-        "\"error\": \"balance history view not reachable — describe what "
-        "you see\"}.\n"
-        "\n"
-        "Result schema:\n"
-        "  history: array of {posted_at?, amount?, transaction_class?, "
-        "transaction_type?, ledger_ref?, operator_memo?}\n"
-        "  error:   null on success, error text on failure\n"
-        "\n"
-        "DO NOT click action buttons, edit links, or 'View detail' that "
-        "would navigate to a write surface. Read amount fields carefully "
-        "— this is accounting data, and the caller's deposit decision "
-        "depends on the cents being exact."
+        "Do NOT click Adjust Balance, Save, Submit, Edit, New, or any row's "
+        "View-detail link. Read amounts carefully — accounting data."
     )
 
 
@@ -2518,7 +2722,25 @@ def customer_balance_history(
         )
 
     try:
-        agent = VisionAgent(model="claude-opus-4-7", effort="high", max_steps=40)
+        # Travis 2026-05-19: bumped max_steps 40→60 after first smoke-test
+        # exhausted the budget on table-row extraction. effort='medium' is
+        # enough for click+click+read — 'high' was over-thinking and
+        # burning steps on redundant screenshot reads.
+        #
+        # Model: claude-sonnet-4-6 — the task is mechanical (click two
+        # buttons, read a table). Sonnet handles this fine and its capacity
+        # pool is separate from opus-4-7, which has been Overloaded today.
+        # The duplicate-check decision is exact arithmetic (cents-equal +
+        # date-within-window) made TS-side after extraction, so we don't
+        # need opus-tier judgement here. Override via WININ_CBH_MODEL env
+        # if needed.
+        cbh_model = os.environ.get("WININ_CBH_MODEL", "claude-sonnet-4-6")
+        # Travis 2026-05-19: env-configurable; default raised from 60 to 120.
+        agent = VisionAgent(
+            model=cbh_model,
+            effort="medium",
+            max_steps=int(os.environ.get("WININ_CBH_MAX_STEPS", "120")),
+        )
         result = agent.run(
             page=page,
             goal=_customer_balance_history_goal(phone_digits, req.since_days),

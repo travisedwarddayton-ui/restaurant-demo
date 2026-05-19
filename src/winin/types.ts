@@ -42,6 +42,19 @@ export interface DepositCandidate {
    *  predate the ledger work; missing means "compute key with today's
    *  date". Production callers (mapDocToCandidate) should always set it. */
   received_at?:    Date;
+  /** Operator-level overrides on the safety gates that normally refuse
+   *  autonomously. Set by mapDocToCandidate when the proposal's audit
+   *  log shows the operator explicitly confirmed a known divergence
+   *  (e.g. nickname/legal-name variant for the same human). The graph
+   *  reads these to skip the corresponding gate AND log that an override
+   *  was applied, so the audit trail captures both the divergence and
+   *  the human decision. Travis 2026-05-19. */
+  operatorOverrides?: {
+    /** True when the operator explicitly approved despite IWCS name not
+     *  exactly matching the email's sender name. Set by an audit log
+     *  entry with reasonCode='manual_override_name_variant'. */
+    nameVariant?: boolean;
+  };
 }
 
 /** Quarantine reasons emitted by component B (router) and C1/C2 (parsers)

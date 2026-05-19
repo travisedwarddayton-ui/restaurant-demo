@@ -218,6 +218,14 @@ const SAFE_RETRY_REASONS: ReadonlySet<string> = new Set([
   'customer_not_found',
   'compliance_refused',
   'name_mismatch',
+  // Pre-write duplicate-check scrape failed. The Balance-history page is
+  // read-only — any failure at this node (timeout, sidecar throw, vision-
+  // agent step cap) provably leaves IWCS untouched. Travis 2026-05-19:
+  // omitting this caused the first /execute retry to refuse with
+  // iwcs_execute_failed when the underlying attempt only ever read the
+  // page. The duplicate check itself will re-run on retry and remains
+  // the load-bearing guard.
+  'balance_history_check_failed',
 ]);
 
 async function recoverOpenAttempts(s: State): Promise<Partial<State>> {
@@ -523,16 +531,37 @@ async function verifyCustomerNode(s: State): Promise<Partial<State>> {
 
   // Email-vs-IWCS name strict equality. Normalized: trim, collapse
   // whitespace, lowercase. No fuzzy match — anti-requirement §4.6.3.
+  //
+  // Travis 2026-05-19: operator-confirmed nickname/variant escape hatch.
+  // When the proposal carries operatorOverrides.nameVariant=true (set by
+  // mapDocToCandidate when the audit log shows a manual_override_name_variant
+  // entry), skip the refusal but log the override into the audit trail.
+  // This honors a human operator who has independently verified that the
+  // IWCS-side name and the email-side name refer to the same person
+  // (typical case — legal name vs ATH-Móvil display nickname).
   const emailName = normalizeName(s.candidate.customer_name);
   const iwcsName  = normalizeName(wallet.customer);
   if (emailName !== iwcsName) {
-    return {
-      iwcsCustomer: wallet,
-      balanceBefore: wallet.balance,
-      outcome:    'failed',
-      reasonCode: 'name_mismatch',
-      reason:     `Name on IWCS record "${wallet.customer}" does not match name in email "${s.candidate.customer_name}". Refusing to credit — operator must verify identity.`,
-    };
+    if (s.candidate.operatorOverrides?.nameVariant) {
+      // Honored override — do NOT refuse. The audit row will reflect the
+      // mismatch was bypassed by operator confirmation (visible via the
+      // proposal's audit log entry that triggered the override).
+      console.warn(
+        `[deposit-graph/verify_customer] name_variant override honored for ` +
+        `tx ${s.candidate.transaction_ref}: ` +
+        `email="${s.candidate.customer_name}" vs IWCS="${wallet.customer}" — ` +
+        `operator confirmed same person via proposal audit log.`,
+      );
+      // fall through to the rest of verify_customer
+    } else {
+      return {
+        iwcsCustomer: wallet,
+        balanceBefore: wallet.balance,
+        outcome:    'failed',
+        reasonCode: 'name_mismatch',
+        reason:     `Name on IWCS record "${wallet.customer}" does not match name in email "${s.candidate.customer_name}". Refusing to credit — operator must verify identity.`,
+      };
+    }
   }
 
   if (wallet.balance === null) {

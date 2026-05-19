@@ -193,24 +193,92 @@ export class CitrixSidecarDriver implements IwcsDriver {
   }
 
   async verifyCustomer(phone: string): Promise<WalletReceipt> {
-    return this.request<WalletReceipt>('POST', '/verify', { phone });
+    // Travis 2026-05-19: dedicated per-call timeout matching the pattern
+    // used by listCustomerBalanceHistory + executeDeposit. /verify can
+    // legitimately take 60-180s when the vision agent has to navigate
+    // back to the Customer Search page first; the generic 60s
+    // WININ_SIDECAR_TIMEOUT_MS aborts mid-flight and triggers the
+    // graph's retry loop (which then aborts again, eating ~3 min total).
+    // 300s ceiling matches the longest observed clean /verify run; well
+    // under Cloud Run's 3600s request envelope.
+    const url = `${this.baseUrl}/verify`;
+    const headers: Record<string, string> = {
+      Accept:        'application/json',
+      'Content-Type':'application/json',
+      Authorization: `Bearer ${this.token}`,
+    };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 300_000);
+    try {
+      const resp = await this.fetchImpl(url, {
+        method:  'POST',
+        headers,
+        body:    JSON.stringify(denormalizeKeys({ phone })),
+        signal:  controller.signal,
+      });
+      const text = await resp.text();
+      if (!resp.ok) throw new SidecarHttpError('/verify', resp.status, text);
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      return normalizeKeys(parsed) as unknown as WalletReceipt;
+    } catch (err: unknown) {
+      if (err instanceof SidecarHttpError) throw err;
+      if (err instanceof SidecarTransportError) throw err;
+      throw new SidecarTransportError('/verify', err);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async executeDeposit(args: ExecuteDepositArgs): Promise<DepositReceipt> {
-    return this.request<DepositReceipt>('POST', '/deposit', {
-      phone:            args.phone,
-      amount:           args.amount,
-      note:             args.note,
-      externalRef:      args.externalRef,
-      // Cross-system idempotency key — currently informational on the
-      // sidecar side (TS embeds it in `note` for the human-readable
-      // tag). The sidecar will start consuming it once Phase B lands
-      // /find-deposit / /list-recent-deposits, which need to look up
-      // IWCS rows by this exact key.
-      idempotency_key:  args.idempotencyKey,
-      maxAmount:        args.maxAmount,
-      screenshot:       args.screenshot,
-    });
+    // Travis 2026-05-19: bump the per-call timeout beyond the generic
+    // WININ_SIDECAR_TIMEOUT_MS default so the vision agent has runway
+    // to navigate IWCS hover-dropdowns + recover from any single-step
+    // misfires. The Xvfb /deposit path can legitimately take 5-9 min
+    // (verify → adjust-balance click → form fill → submit → balance
+    // re-read), so a 60-180s default truncates the agent right when
+    // it's about to converge. 600s is well under Cloud Run's request
+    // timeout (3600s) and matches the cap pattern used by
+    // listCustomerBalanceHistory and iwcsFullLogin.
+    const url = `${this.baseUrl}/deposit`;
+    const headers: Record<string, string> = {
+      Accept:        'application/json',
+      'Content-Type':'application/json',
+      Authorization: `Bearer ${this.token}`,
+    };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 600_000);
+    try {
+      const body = denormalizeKeys({
+        phone:            args.phone,
+        amount:           args.amount,
+        note:             args.note,
+        externalRef:      args.externalRef,
+        // Cross-system idempotency key — currently informational on the
+        // sidecar side (TS embeds it in `note` for the human-readable
+        // tag). The sidecar will start consuming it once Phase B lands
+        // /find-deposit / /list-recent-deposits, which need to look up
+        // IWCS rows by this exact key.
+        idempotency_key:  args.idempotencyKey,
+        maxAmount:        args.maxAmount,
+        screenshot:       args.screenshot,
+      });
+      const resp = await this.fetchImpl(url, {
+        method:  'POST',
+        headers,
+        body:    JSON.stringify(body),
+        signal:  controller.signal,
+      });
+      const text = await resp.text();
+      if (!resp.ok) throw new SidecarHttpError('/deposit', resp.status, text);
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      return normalizeKeys(parsed) as unknown as DepositReceipt;
+    } catch (err: unknown) {
+      if (err instanceof SidecarHttpError) throw err;
+      if (err instanceof SidecarTransportError) throw err;
+      throw new SidecarTransportError('/deposit', err);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async issueVoucher(args: IssueVoucherArgs): Promise<VoucherReceipt> {
@@ -277,9 +345,14 @@ export class CitrixSidecarDriver implements IwcsDriver {
     // Bigger timeout for the per-customer scrape: vision-agent has to
     // click the inline "Balance history" button on the customer detail
     // page, set the filter, click Search, then read the result rows.
-    // Typically 15-45s. Travis 2026-05-18: critical for the commit
-    // graph's pre-write duplicate check — without it, the bot risks
-    // double-crediting customers Carlos has processed manually.
+    // Original estimate was 15-45s; reality on 2026-05-19 was 5.5 min
+    // end-to-end on opus once Anthropic 529-retries kick in (warm-session
+    // navigation + retry backoff). Ceiling raised 120s → 480s so the
+    // duplicate check can complete without the TS side aborting mid-run.
+    // Cloud Run request timeout on both services is 3600s, so 480s is
+    // safely under the envelope. Travis 2026-05-18: critical for the
+    // commit graph's pre-write duplicate check — without it, the bot
+    // risks double-crediting customers Carlos has processed manually.
     const url = `${this.baseUrl}/customer-balance-history`;
     const headers: Record<string, string> = {
       Accept:        'application/json',
@@ -287,7 +360,7 @@ export class CitrixSidecarDriver implements IwcsDriver {
       Authorization: `Bearer ${this.token}`,
     };
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 120_000);
+    const timer = setTimeout(() => controller.abort(), 480_000);
     try {
       const resp = await this.fetchImpl(url, {
         method: 'POST',

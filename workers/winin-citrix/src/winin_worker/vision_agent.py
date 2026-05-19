@@ -19,6 +19,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import time
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
@@ -199,6 +200,63 @@ class VisionAgent:
         return f"clicked at ({x}, {y})"
 
     @staticmethod
+    def _coerce_click_xy(inp: dict) -> tuple[int, int]:
+        """Defensively parse click coords. Handles four observed shapes:
+          • Canonical:        {"x": 334, "y": 421}                 → (334, 421)
+          • Stringy-int:      {"x": "334", "y": "421"}             → (334, 421)
+          • Concat-into-x:    {"x": "334, 421"}                    → (334, 421)
+          • Concat-in-both:   {"x": "334, 421", "y": "334, 421"}   → (334, 421)
+        The concat shapes are emitted by Claude when it confuses itself
+        about the tool schema — Travis 2026-05-19 observed this repeatedly
+        during the /customer-balance-history smoke test. Raises ValueError
+        if neither field has parseable digits."""
+        def _parse(v: object) -> tuple[int, int | None]:
+            import re
+            if isinstance(v, bool):  # bool is int subclass — exclude
+                raise ValueError(f"click coord must be number, got bool {v!r}")
+            if isinstance(v, int):
+                return (v, None)
+            if isinstance(v, float):
+                return (int(v), None)
+            if isinstance(v, str):
+                s = v.strip()
+                if not s:
+                    raise ValueError("click coord empty string")
+                try:
+                    return (int(s), None)
+                except ValueError:
+                    pass
+                parts = [p.strip() for p in s.split(",")]
+                if len(parts) == 2:
+                    try:
+                        return (int(parts[0]), int(parts[1]))
+                    except ValueError:
+                        pass
+                # Last-resort defensive parse — Travis 2026-05-19: opus-4-7
+                # has been observed emitting partial-JSON strings like
+                # '"y":228' or '334, "y":228' inside the x field. Extract
+                # the first 1-2 integers we can find. If exactly one, we
+                # return it as x and let the caller demand y from the y
+                # field. If two, treat as concat-into-x and return both.
+                nums = re.findall(r"-?\d+", s)
+                if len(nums) >= 2:
+                    return (int(nums[0]), int(nums[1]))
+                if len(nums) == 1:
+                    return (int(nums[0]), None)
+            raise ValueError(f"click coord unparseable: {v!r}")
+
+        x_raw = inp.get("x")
+        y_raw = inp.get("y")
+        x_val, embedded_y = _parse(x_raw)
+        if y_raw is None or (isinstance(y_raw, str) and "," in y_raw):
+            # y was omitted entirely OR was the same concat string as x.
+            if embedded_y is None:
+                raise ValueError(f"click missing y (inp={inp!r})")
+            return (x_val, embedded_y)
+        y_val, _ = _parse(y_raw)
+        return (x_val, y_val)
+
+    @staticmethod
     def _execute_type(page: Page, text: str) -> str:
         page.keyboard.type(text, delay=20)
         return f"typed {len(text)} characters"
@@ -289,20 +347,50 @@ class VisionAgent:
         steps = 0
 
         for step_idx in range(self.max_steps):
-            try:
-                response = self.client.messages.create(
-                    model       = self.model,
-                    max_tokens  = 4096,
-                    system      = system_blocks,
-                    tools       = tools,
-                    messages    = messages,
-                    thinking    = thinking_cfg,
-                    output_config = {"effort": self.effort},
-                )
-            except anthropic.APIError:
-                # Re-raise so callers get typed exceptions (RateLimitError,
-                # AuthenticationError, etc). The orchestrator catches these.
-                raise
+            # Travis 2026-05-19: retry-with-backoff on 529 Overloaded.
+            # Observed repeatedly during the /customer-balance-history
+            # smoke test today — Anthropic capacity for opus-4-7 can be
+            # sustained-overloaded for tens of minutes. Without retry,
+            # the agent run dies on the first transient blip. We retry
+            # up to 4 times with exp backoff (2s, 4s, 8s, 16s = 30s total
+            # worst-case before giving up on this step). RateLimitError
+            # gets the same treatment since the recovery pattern is
+            # identical. Other APIErrors re-raise immediately.
+            response = None
+            retry_delays = [2, 4, 8, 16]
+            # Status codes that warrant retry — 429 RateLimit, 529 Overloaded,
+            # 502/503/504 transient gateway / capacity issues. The Anthropic
+            # SDK's typed exceptions for these (OverloadedError, RateLimitError)
+            # live in `anthropic._exceptions` in some versions and aren't
+            # always exposed at the top level — status_code check is the
+            # version-agnostic path.
+            RETRY_STATUS = {429, 502, 503, 504, 529}
+            for attempt in range(len(retry_delays) + 1):
+                try:
+                    response = self.client.messages.create(
+                        model       = self.model,
+                        max_tokens  = 4096,
+                        system      = system_blocks,
+                        tools       = tools,
+                        messages    = messages,
+                        thinking    = thinking_cfg,
+                        output_config = {"effort": self.effort},
+                    )
+                    break
+                except anthropic.APIError as err:
+                    status = getattr(err, "status_code", None)
+                    if status in RETRY_STATUS and attempt < len(retry_delays):
+                        delay = retry_delays[attempt]
+                        log.warning(
+                            "vision_agent step %d: %s status=%s (attempt %d/%d) — sleeping %ds",
+                            step_idx, type(err).__name__, status, attempt + 1,
+                            len(retry_delays) + 1, delay,
+                        )
+                        time.sleep(delay)
+                        continue
+                    # Non-transient or out of retries — re-raise. Orchestrator
+                    # catches typed APIErrors (Authentication, BadRequest, etc).
+                    raise
 
             total_in  += response.usage.input_tokens
             total_out += response.usage.output_tokens
@@ -312,10 +400,25 @@ class VisionAgent:
             # are preserved when we post the next user (tool_result) turn. The
             # SDK returns pydantic ContentBlock objects on the response side;
             # we need request-side TypedDicts going back in, so dump first.
+            #
+            # Travis 2026-05-19: Opus 4.7 adaptive thinking with display="omitted"
+            # (default) can return responses whose last content block is a
+            # thinking block. Anthropic refuses such messages on the next turn
+            # with `400: messages.N: The final block in an assistant message
+            # cannot be 'thinking'`. Strip trailing thinking blocks before
+            # appending so history stays valid for the next request. If the
+            # response is thinking-only (degenerate), nudge the loop to retry
+            # instead of appending nothing — the API requires non-empty content.
             assistant_content = [
                 b.model_dump(mode="json", exclude_unset=True)
                 for b in response.content
             ]
+            while assistant_content and assistant_content[-1].get("type") == "thinking":
+                assistant_content.pop()
+            if not assistant_content:
+                # Degenerate response — every block was thinking. Skip the
+                # append and let the next loop iteration nudge the model.
+                continue
             messages.append({"role": "assistant", "content": assistant_content})
 
             tool_uses = [b for b in response.content if b.type == "tool_use"]
@@ -341,15 +444,39 @@ class VisionAgent:
                 inp   = tu.input or {}
 
                 if name not in allowed:
-                    raise DisallowedAction(
-                        f"agent called tool {name!r} not permitted in this mode "
-                        f"(allowed={sorted(allowed)})"
-                    )
+                    # Travis 2026-05-19: Opus 4.7 occasionally hallucinates
+                    # tool names when frustrated (observed: 'triple_click_workaround').
+                    # Hard-raising here aborts the run; soft-fail instead so the
+                    # agent gets clear feedback and can retry with a real tool.
+                    log.warning("agent called unknown tool %r — soft-failing with allowlist hint", name)
+                    steps += 1
+                    tool_results.append({
+                        "type":         "tool_result",
+                        "tool_use_id":  tu.id,
+                        "content": (
+                            f"error: tool {name!r} does not exist. "
+                            f"Use only these tools: {sorted(allowed)}. "
+                            f"For example, if you wanted a 'triple_click' or "
+                            f"similar workaround, just call click() three times "
+                            f"in sequence on the same coordinates."
+                        ),
+                        "is_error":     True,
+                    })
+                    continue
 
                 steps += 1
                 try:
                     if name == "click":
-                        output = self._execute_click(page, int(inp["x"]), int(inp["y"]))
+                        # Travis 2026-05-19: Claude sometimes formats click
+                        # tool calls as {"x": "334, 421"} — concatenating
+                        # both coords into the x field as a string — instead
+                        # of the documented {"x": 334, "y": 421}. Without
+                        # defensive parsing, `int("334, 421")` raises and
+                        # the agent wastes a step. _coerce_click_xy handles
+                        # both the canonical shape and the malformed
+                        # concatenation, plus stringy-int inputs.
+                        cx, cy = self._coerce_click_xy(inp)
+                        output = self._execute_click(page, cx, cy)
                     elif name == "type_text":
                         output = self._execute_type(page, str(inp["text"]))
                     elif name == "press_key":

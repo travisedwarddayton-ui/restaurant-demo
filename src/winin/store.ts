@@ -125,6 +125,20 @@ export interface WininDepositDoc {
 
   evidenceScreenshots:  string[];      // verification shots from the worker
 
+  // Per-status-transition audit log. Append-only; lets mapDocToCandidate
+  // and the dashboard reconstruct the proposal's history without joining
+  // to winin_deposit_events. Each entry mirrors what store.ts already
+  // writes at line 387/484/541. Travis 2026-05-19 — typed explicitly so
+  // mapDocToCandidate can read reasonCode for operator-override detection.
+  audit?: Array<{
+    at:          Date;
+    by:          string;
+    fromStatus:  WininDepositStatus | null;
+    toStatus:    WininDepositStatus;
+    reasonCode:  string;
+    note?:       string | null;
+  }>;
+
   // Cross-system idempotency key (`WININ-yyyymmdd-<sha12>`). Mirrored from
   // the embedded transaction; null/undefined on legacy rows that ingested
   // before Phase A+C. Surfaced to the inbox-preview UI so the operator can

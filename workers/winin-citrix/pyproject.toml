@@ -21,6 +21,11 @@ dependencies = [
     "fastapi>=0.110",
     "uvicorn[standard]>=0.27",
     "pydantic>=2.5",
+    # LangGraph (Python) — drives the /deposit endpoint's IWCS navigation
+    # subgraph (deposit_subgraph.py). Symmetric with the TS deposit graph
+    # at src/winin/deposit-graph.ts; together they form an end-to-end
+    # graph-based pipeline. Added 2026-05-19.
+    "langgraph>=0.2,<0.4",
 ]
 
 [project.optional-dependencies]

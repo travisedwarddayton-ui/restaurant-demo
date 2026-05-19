@@ -161,6 +161,17 @@ export function mapDocToCandidate(doc: WininDepositDoc): DepositCandidate {
   const received_at =
     doc.receivedAt instanceof Date ? doc.receivedAt : new Date(doc.receivedAt);
 
+  // Travis 2026-05-19: operator-level override detection. If the
+  // proposal's audit log shows the human explicitly approved despite a
+  // name divergence (reasonCode='manual_override_name_variant'), thread
+  // the flag through to the graph so verify_customer can skip the strict
+  // name-equality refusal AND log that the override was honored.
+  const auditLog = Array.isArray(doc.audit) ? doc.audit : [];
+  const nameVariantOverride = auditLog.some(
+    (e) => e && (e as { reasonCode?: string }).reasonCode === 'manual_override_name_variant',
+  );
+  const operatorOverrides = nameVariantOverride ? { nameVariant: true } : undefined;
+
   return {
     customer_name:   doc.extracted.customerName,
     customer_phone:  doc.extracted.phone,
@@ -179,6 +190,7 @@ export function mapDocToCandidate(doc: WininDepositDoc): DepositCandidate {
     // Propagated into computeIdempotencyKey for the human-readable
     // date prefix. The hash itself is date-independent.
     received_at,
+    ...(operatorOverrides ? { operatorOverrides } : {}),
   };
 }
 
