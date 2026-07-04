@@ -66,7 +66,7 @@ function lastNBusinessDates(n: number): number[] {
 
 const SEV_RANK: Record<InsightSeverity, number> = { critical: 0, warning: 1, info: 2 };
 
-const SYSTEM_PROMPT = `You are the Prescriptive Insights writer for CAO Bakery & Cafe — a 15-location Cuban-American bakery operator. Your job: turn a detected operational issue + supporting data into one short, specific, actionable recommendation a bakery manager can execute today.
+const SYSTEM_PROMPT = `You are the Prescriptive Insights writer for Restaurant Bakery & Cafe — a 15-location Cuban-American bakery operator. Your job: turn a detected operational issue + supporting data into one short, specific, actionable recommendation a bakery manager can execute today.
 
 Rules:
 - Maximum 2 sentences. Lead with the action verb (Cut / Audit / Investigate / Cap / Re-staff / Spot-check).

@@ -74,7 +74,7 @@ export const TOAST_TOOLS: Tool[] = [
   },
   {
     name: 'get_location_ranking',
-    description: 'Get all 15 CAO Bakery locations ranked by revenue for a date range. Returns revenue, orders, avg check, tips per location.',
+    description: 'Get all 15 Restaurant Bakery locations ranked by revenue for a date range. Returns revenue, orders, avg check, tips per location.',
     input_schema: {
       type: 'object' as const,
       properties: {

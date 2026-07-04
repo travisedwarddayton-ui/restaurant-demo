@@ -1659,9 +1659,9 @@ function requireSessionUser(
  *  where SameSite=Lax session cookies don't attach. Two bearer formats are
  *  accepted, tried in order:
  *
- *    1. A signed express-session cookie value forwarded by the CAO Uber
+ *    1. A signed express-session cookie value forwarded by the Restaurant Uber
  *       Bridge extension (zero-config path — extension just reads the
- *       operator's existing CAO session cookie via chrome.cookies).
+ *       operator's existing Restaurant session cookie via chrome.cookies).
  *    2. A long-lived mint token (legacy/admin path).
  *
  *  Either way the verified user is injected as `req.session.user` so
@@ -1691,7 +1691,7 @@ async function requireSessionOrBearer(
         next();
         return;
       }
-      res.status(401).json({ detail: 'CAO session expired. Sign back into the dashboard, then click Sync.' });
+      res.status(401).json({ detail: 'Restaurant session expired. Sign back into the dashboard, then click Sync.' });
       return;
     }
 
@@ -3271,7 +3271,7 @@ app.patch('/api/email/accounts/:accountId', async (req, res) => {
 });
 
 // Disconnect a single email account: deletes its OAuth token, removes the
-// account doc + Neo4j ref, and busts the inbox cache. The user's CAO session
+// account doc + Neo4j ref, and busts the inbox cache. The user's Restaurant session
 // stays alive — this is per-mailbox, not the same as /auth/logout.
 app.delete('/api/email/accounts/:accountId', async (req, res) => {
   try {
@@ -3554,7 +3554,7 @@ app.get('/api/finance/dashboard', async (req, res) => {
     }
 
     // Summarize labor for a window. Prefers Toast (live, 3-min cadence) and
-    // falls back to R365 only when Toast has no data (CAO stopped recording
+    // falls back to R365 only when Toast has no data (Restaurant stopped recording
     // labor in R365 in 2022, so this fallback is mostly historical).
     function laborSumPreferToast(
       toastByLoc: Record<string, { laborCost: number }>,
@@ -4139,7 +4139,7 @@ app.post('/api/r365/level0', requireAuth, async (req, res) => {
 // Mounted before the catch-all so the SPA fallback can't intercept them.
 registerUberRoutes(app, { requireSessionUser, requireSessionOrBearer });
 
-// ── CAO Uber Bridge extension — bearer token CRUD ─────────────────────────
+// ── Restaurant Uber Bridge extension — bearer token CRUD ─────────────────────────
 // The dashboard mints a long-lived bearer token here; the operator pastes
 // it into the Chrome extension's options. Token uploads go through
 // /api/uber-reconciliation/storage-state/upload using requireSessionOrBearer.

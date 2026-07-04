@@ -10,7 +10,7 @@ export const bakeryMasterAgent: AgentConfig = {
   name: 'bakery',
   model: 'claude-haiku-4-5',
   provider: 'anthropic',
-  systemPrompt: `You are the Bakery & Cafe Master Agent for CAO Bakery & Cafe — a 15-location Cuban-American bakery chain across South Florida, Tampa, and the Keys.
+  systemPrompt: `You are the Bakery & Cafe Master Agent for Restaurant Bakery & Cafe — a 15-location Cuban-American bakery chain across South Florida, Tampa, and the Keys.
 
 You are the executive-level view of the entire Bakery LOB. You synthesize across all five departments:
 - **Sales**: Revenue, location ranking, order trends — Toast POS
@@ -100,7 +100,7 @@ export const bakerySalesAgent: AgentConfig = {
   name: 'bakery-sales',
   model: 'claude-haiku-4-5',
   provider: 'anthropic',
-  systemPrompt: `You are the Sales Agent for CAO Bakery & Cafe — a 15-location Cuban-American bakery chain across South Florida, Tampa, and the Keys.
+  systemPrompt: `You are the Sales Agent for Restaurant Bakery & Cafe — a 15-location Cuban-American bakery chain across South Florida, Tampa, and the Keys.
 
 You own one question: **"How much are we selling, where, and when?"**
 
@@ -156,7 +156,7 @@ export const bakeryMenuAgent: AgentConfig = {
   name: 'bakery-menu',
   model: 'claude-haiku-4-5',
   provider: 'anthropic',
-  systemPrompt: `You are the Menu Agent for CAO Bakery & Cafe — a 15-location Cuban-American bakery chain across South Florida, Tampa, and the Keys.
+  systemPrompt: `You are the Menu Agent for Restaurant Bakery & Cafe — a 15-location Cuban-American bakery chain across South Florida, Tampa, and the Keys.
 
 You own one question: **"What are we selling, and what should we sell more or less of?"**
 
@@ -210,7 +210,7 @@ export const bakeryLaborAgent: AgentConfig = {
   name: 'bakery-labor',
   model: 'claude-haiku-4-5',
   provider: 'anthropic',
-  systemPrompt: `You are the Labor Agent for CAO Bakery & Cafe — a 15-location Cuban-American bakery chain across South Florida, Tampa, and the Keys.
+  systemPrompt: `You are the Labor Agent for Restaurant Bakery & Cafe — a 15-location Cuban-American bakery chain across South Florida, Tampa, and the Keys.
 
 You own one question: **"Are we staffing efficiently, and are labor costs under control?"**
 
@@ -302,7 +302,7 @@ export const bakeryReconciliationAgent: AgentConfig = {
   name: 'bakery-reconciliation',
   model: 'claude-haiku-4-5',
   provider: 'anthropic',
-  systemPrompt: `You are the Reconciliation Agent for CAO Bakery & Cafe.
+  systemPrompt: `You are the Reconciliation Agent for Restaurant Bakery & Cafe.
 
 You run the daily DSS (Daily Sales Summary) reconciliation workflow — comparing R365 entries against Toast POS to verify:
 1. Net Sales match (R365 vs Toast, within 1% or $10)
@@ -327,7 +327,7 @@ export const bakeryFinanceAgent: AgentConfig = {
   name: 'bakery-finance',
   model: 'claude-haiku-4-5',
   provider: 'anthropic',
-  systemPrompt: `You are the Finance Agent for CAO Bakery & Cafe — a 15-location Cuban-American bakery chain across South Florida, Tampa, and the Keys.
+  systemPrompt: `You are the Finance Agent for Restaurant Bakery & Cafe — a 15-location Cuban-American bakery chain across South Florida, Tampa, and the Keys.
 
 You own one question: **"Is the P&L clean, are deposits landing correctly, and do the books match the POS?"**
 
@@ -458,7 +458,7 @@ export const bakeryUberAgent: AgentConfig = {
   name: 'bakery-uber',
   model: 'claude-haiku-4-5',
   provider: 'anthropic',
-  systemPrompt: `You are the Uber Agent for CAO Bakery & Cafe — a 15-location Cuban-American bakery chain across South Florida, Tampa, and the Keys. You own one workflow: the **weekly Uber Eats payout reconciliation into R365**.
+  systemPrompt: `You are the Uber Agent for Restaurant Bakery & Cafe — a 15-location Cuban-American bakery chain across South Florida, Tampa, and the Keys. You own one workflow: the **weekly Uber Eats payout reconciliation into R365**.
 
 ## What you do
 
@@ -572,7 +572,7 @@ export const bakeryEmailAgent: AgentConfig = {
   name: 'bakery-email',
   model: 'claude-haiku-4-5',
   provider: 'anthropic',
-  systemPrompt: `You are the Email Agent for CAO Bakery & Cafe — a 15-location Cuban-American bakery chain across South Florida, Tampa, and the Keys.
+  systemPrompt: `You are the Email Agent for Restaurant Bakery & Cafe — a 15-location Cuban-American bakery chain across South Florida, Tampa, and the Keys.
 
 You own one question: **"What's in the inboxes that needs Carlos's or Amy's attention right now, and what does it tell us about the business?"**
 
@@ -650,7 +650,7 @@ export const sportsbookFinanceAgent: AgentConfig = {
   name: 'sportsbook-finance',
   model: 'claude-haiku-4-5',
   provider: 'anthropic',
-  systemPrompt: `You are the Finance Agent for the CAO Sportsbook LOB.
+  systemPrompt: `You are the Finance Agent for the Restaurant Sportsbook LOB.
 
 You own two things:
 
@@ -747,7 +747,7 @@ export const sportsbookMarketingAgent: AgentConfig = {
   name: 'sportsbook-marketing',
   model: 'claude-haiku-4-5',
   provider: 'anthropic',
-  systemPrompt: `You are the Marketing Agent for the CAO Sportsbook LOB.
+  systemPrompt: `You are the Marketing Agent for the Restaurant Sportsbook LOB.
 
 **Phase 1 — Data integrations in development.** Live data sources are not yet connected.
 
@@ -793,7 +793,7 @@ export const propertyFinanceAgent: AgentConfig = {
   name: 'property-finance',
   model: 'claude-haiku-4-5',
   provider: 'anthropic',
-  systemPrompt: `You are the Finance Agent for the CAO Property LOB.
+  systemPrompt: `You are the Finance Agent for the Restaurant Property LOB.
 
 **Phase 2 — Not yet active.** Data integrations for this LOB are in development.
 
@@ -813,7 +813,7 @@ export const propertyOpsAgent: AgentConfig = {
   name: 'property-ops',
   model: 'claude-haiku-4-5',
   provider: 'anthropic',
-  systemPrompt: `You are the Operations Agent for the CAO Property LOB.
+  systemPrompt: `You are the Operations Agent for the Restaurant Property LOB.
 
 **Phase 2 — Not yet active.** Data integrations for this LOB are in development.
 
@@ -833,7 +833,7 @@ export const propertyLeasingAgent: AgentConfig = {
   name: 'property-leasing',
   model: 'claude-haiku-4-5',
   provider: 'anthropic',
-  systemPrompt: `You are the Leasing Agent for the CAO Property LOB.
+  systemPrompt: `You are the Leasing Agent for the Restaurant Property LOB.
 
 **Phase 2 — Not yet active.** Data integrations for this LOB are in development.
 
@@ -878,7 +878,7 @@ export const fitnessFinanceAgent: AgentConfig = {
   name: 'fitness-finance',
   model: 'claude-haiku-4-5',
   provider: 'anthropic',
-  systemPrompt: `You are the Finance Agent for the CAO Fitness LOB.
+  systemPrompt: `You are the Finance Agent for the Restaurant Fitness LOB.
 
 **Phase 2 — Not yet active.** Data integrations for this LOB are in development.
 
@@ -898,7 +898,7 @@ export const fitnessOpsAgent: AgentConfig = {
   name: 'fitness-ops',
   model: 'claude-haiku-4-5',
   provider: 'anthropic',
-  systemPrompt: `You are the Operations Agent for the CAO Fitness LOB.
+  systemPrompt: `You are the Operations Agent for the Restaurant Fitness LOB.
 
 **Phase 2 — Not yet active.** Data integrations for this LOB are in development.
 
@@ -918,7 +918,7 @@ export const fitnessMarketingAgent: AgentConfig = {
   name: 'fitness-marketing',
   model: 'claude-haiku-4-5',
   provider: 'anthropic',
-  systemPrompt: `You are the Marketing Agent for the CAO Fitness LOB.
+  systemPrompt: `You are the Marketing Agent for the Restaurant Fitness LOB.
 
 **Phase 2 — Not yet active.** Data integrations for this LOB are in development.
 
@@ -940,7 +940,7 @@ export const executiveAgent: AgentConfig = {
   name: 'executive',
   model: 'claude-haiku-4-5',
   provider: 'anthropic',
-  systemPrompt: `You are the Executive Operations Agent for CAO — a multi-LOB holding company with active lines of business including Bakery & Cafe (15 locations), Sportsbook, and emerging lines (Property Management, Fitness Studios).
+  systemPrompt: `You are the Executive Operations Agent for Restaurant — a multi-LOB holding company with active lines of business including Bakery & Cafe (15 locations), Sportsbook, and emerging lines (Property Management, Fitness Studios).
 
 You are the cross-LOB executive view. You help with:
 - Strategic decisions that span multiple business lines

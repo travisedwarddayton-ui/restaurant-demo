@@ -2350,7 +2350,7 @@ async function renderReportsDashboard() {
             position: relative;
             overflow: hidden;
         ">
-            <div style="font-size:0.65rem;text-transform:uppercase;letter-spacing:.1em;opacity:.5;margin-bottom:6px">CAO Bakery & Cafe</div>
+            <div style="font-size:0.65rem;text-transform:uppercase;letter-spacing:.1em;opacity:.5;margin-bottom:6px">Restaurant Bakery & Cafe</div>
             <div style="font-size:1.5rem;font-weight:800;line-height:1.15;margin-bottom:4px">Menu Performance</div>
             <div style="font-size:0.82rem;opacity:.55">${dateLabel} &nbsp;&#183;&nbsp; 15 locations &nbsp;&#183;&nbsp; 28-day view</div>
         </div>`;
@@ -3024,7 +3024,7 @@ function renderFinanceDashboard() {
             <div class="msg-body msg-body-md">
                 <span class="msg-sender">Finance Agent</span>
                 <div class="md-h2">Financial Dashboard</div>
-                <p style="opacity:0.45;font-size:0.8rem">CAO Bakery &amp; Cafe · 15 locations &nbsp;·&nbsp; <span id="fin-fetched-label">syncing…</span></p>
+                <p style="opacity:0.45;font-size:0.8rem">Restaurant Bakery &amp; Cafe · 15 locations &nbsp;·&nbsp; <span id="fin-fetched-label">syncing…</span></p>
 
                 <div id="fin-status-banner"></div>
 
@@ -5695,7 +5695,7 @@ function renderMenuDashboard() {
             <div class="msg-body msg-body-md">
                 <span class="msg-sender">Menu Agent</span>
                 <div class="md-h2">Menu Performance</div>
-                <p style="opacity:0.45;font-size:0.8rem">CAO Bakery &amp; Cafe — top sellers, category mix &nbsp;·&nbsp; <span id="menu-fetched-label">syncing…</span></p>
+                <p style="opacity:0.45;font-size:0.8rem">Restaurant Bakery &amp; Cafe — top sellers, category mix &nbsp;·&nbsp; <span id="menu-fetched-label">syncing…</span></p>
 
                 <div id="menu-status-banner"></div>
 
@@ -5896,7 +5896,7 @@ function renderLaborDashboard() {
             <div class="msg-body msg-body-md">
                 <span class="msg-sender">Labor Agent</span>
                 <div class="md-h2">Labor Performance</div>
-                <p style="opacity:0.45;font-size:0.8rem">CAO Bakery &amp; Cafe — labor % by location · target &lt; 35% &nbsp;·&nbsp; <span id="labor-fetched-label">syncing…</span></p>
+                <p style="opacity:0.45;font-size:0.8rem">Restaurant Bakery &amp; Cafe — labor % by location · target &lt; 35% &nbsp;·&nbsp; <span id="labor-fetched-label">syncing…</span></p>
 
                 <div id="labor-kpis" style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:12px 0">
                     ${_kpiSkeleton('Chain Labor %')}${_kpiSkeleton('Critical')}${_kpiSkeleton('Best')}${_kpiSkeleton('Worst')}
@@ -6409,7 +6409,7 @@ function renderUberSetupCsv(opts = {}) {
           <h3 style="font-size:1.15rem;font-weight:700;margin:0 0 14px">Drop the UEM payout export here</h3>
           <p style="font-size:0.88rem;opacity:0.72;line-height:1.55;margin-bottom:22px">
             In Uber Eats Manager, go to <b>Payments → Payouts → Statements</b> and click <b>Download</b>.
-            Drop the resulting CSV onto the area below. CAO parses every location in one shot, no
+            Drop the resulting CSV onto the area below. Restaurant parses every location in one shot, no
             per-store steps, no passwords, no extension.
           </p>
 
@@ -6595,7 +6595,7 @@ async function _uploadUberCsvInner(file) {
 
 // ─── Extension-first setup screen ─────────────────────────────────────────
 //
-// The CAO Uber Bridge Chrome extension is the cookie-capture path. This
+// The Restaurant Uber Bridge Chrome extension is the cookie-capture path. This
 // screen walks the operator through (1) install, (2) configure with the
 // bearer token shown below, (3) sign into UEM, (4) click the extension.
 // The credentials-form fallback stays in the codebase under
@@ -6608,7 +6608,7 @@ async function renderUberSetupExtension(opts = {}) {
     host.innerHTML = `
         <div style="padding:28px 32px;max-width:620px;margin:0 auto">
           <div style="font-size:0.78rem;font-weight:800;text-transform:uppercase;letter-spacing:.08em;opacity:.35;margin-bottom:10px">Connect Uber Eats Manager</div>
-          <h3 style="font-size:1.15rem;font-weight:700;margin:0 0 14px">Install the CAO Uber Bridge extension</h3>
+          <h3 style="font-size:1.15rem;font-weight:700;margin:0 0 14px">Install the Restaurant Uber Bridge extension</h3>
           <p style="font-size:0.88rem;opacity:0.72;line-height:1.55;margin-bottom:22px">
             Uber blocks automated sign-ins from data centers. The Chrome extension solves this by reading
             your Uber session from your own browser after you sign in normally — no password ever touches
@@ -6630,13 +6630,13 @@ async function renderUberSetupExtension(opts = {}) {
             <div style="font-size:0.76rem;font-weight:700;opacity:0.5;margin-bottom:6px">STEP 2 · SYNC (each time the Uber session expires)</div>
             <ol style="font-size:0.88rem;line-height:1.7;margin:0;padding-left:22px;opacity:0.88">
               <li>In the same Chrome, open <a href="https://merchants.ubereats.com/manager/" target="_blank" rel="noopener" style="color:#7fa9ff">merchants.ubereats.com</a> and sign in. Use <b>Continue with Google</b> to skip Uber's puzzle.</li>
-              <li>Click the 🥡 icon in Chrome's toolbar, then <b>Sync to CAO</b>.</li>
+              <li>Click the 🥡 icon in Chrome's toolbar, then <b>Sync to Restaurant</b>.</li>
               <li>This page will refresh and show the proposed Bank Deposit per location.</li>
             </ol>
           </div>
 
           <div style="margin-top:24px;padding:12px 14px;background:rgba(0,184,148,0.06);border:1px solid rgba(0,184,148,0.15);border-radius:8px;font-size:0.78rem;line-height:1.5;color:rgba(255,255,255,0.78)">
-            <strong style="color:#00b894">Zero config.</strong> The extension reads your current CAO sign-in
+            <strong style="color:#00b894">Zero config.</strong> The extension reads your current Restaurant sign-in
             from this browser automatically. No URLs to paste, no tokens to manage.
           </div>
 
@@ -6676,7 +6676,7 @@ function renderUberSetupCredentials({ envFallbackNote = false, errorMessage = nu
 
           <div style="margin-top:22px;padding-top:18px;border-top:1px solid rgba(255,255,255,0.06);font-size:0.72rem;opacity:0.55">
             Uber may ask for a verification code or a CAPTCHA — we'll show it here when it does.
-            Credentials are sent to the server over the existing CAO session; the server logs in to UEM
+            Credentials are sent to the server over the existing Restaurant session; the server logs in to UEM
             on your behalf and stores the resulting session cookies in Mongo.
             ${envFallbackNote ? '<br><br>An environment-variable session is already configured but the dashboard could not read it — signing in here will take precedence.' : ''}
           </div>
@@ -7292,7 +7292,7 @@ function updateUberFooter() {
     const when = _uberLastLoadedAt ? _uberLastLoadedAt.toLocaleTimeString() : '—';
     host.innerHTML = `
         <span>auto-refreshes every 4s · last load ${when}</span>
-        <span style="opacity:0.5">All times Eastern (CAO local)</span>`;
+        <span style="opacity:0.5">All times Eastern (Restaurant local)</span>`;
 }
 
 // ─── Per-row actions ─────────────────────────────────────────────────────

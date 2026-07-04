@@ -1,22 +1,22 @@
-// CAO Uber Bridge — background service worker.
+// Restaurant Uber Bridge — background service worker.
 //
 // Zero-config bridge: the operator installs the extension and uses it. No
 // URL to paste, no token to mint, no options screen. The extension reads
-// the operator's existing CAO session cookie (because they're already
-// signed into the CAO dashboard via Google OAuth) and uses it to
+// the operator's existing Restaurant session cookie (because they're already
+// signed into the Restaurant dashboard via Google OAuth) and uses it to
 // authenticate the cookie-upload request.
 //
 // Flow:
 //   1. chrome.cookies.getAll for *.uber.com / *.ubereats.com → reshape to
 //      Playwright storageState JSON.
-//   2. chrome.cookies.get the CAO session cookie (connect.sid) from the
+//   2. chrome.cookies.get the Restaurant session cookie (connect.sid) from the
 //      hardcoded server URL.
-//   3. POST to CAO with Authorization: Bearer <session cookie value>.
+//   3. POST to Restaurant with Authorization: Bearer <session cookie value>.
 //      Server middleware accepts either a mint-token or a signed session
 //      cookie value; in the cookie case it unsigns + looks up the session
 //      in Mongo and proceeds as if the cookie had been sent normally.
 //
-// If the CAO session is missing/expired, we open the dashboard in a new
+// If the Restaurant session is missing/expired, we open the dashboard in a new
 // tab so the operator can sign in, and surface a clear status in the
 // popup. No silent failures.
 
@@ -82,7 +82,7 @@ async function syncNow() {
     const status = {
       ok: false,
       at: Date.now(),
-      reason: 'You need to be signed into the CAO dashboard first. Open the dashboard, sign in, then click Sync again.',
+      reason: 'You need to be signed into the Restaurant dashboard first. Open the dashboard, sign in, then click Sync again.',
       needsCaoLogin: true,
     };
     await setLastSync(status);
@@ -121,7 +121,7 @@ async function syncNow() {
       method:  'POST',
       headers: {
         'Content-Type':  'application/json',
-        // Pass the CAO session cookie value via Authorization. Server
+        // Pass the Restaurant session cookie value via Authorization. Server
         // unsigns it + looks up the session, attaches to req.session.
         // This sidesteps SameSite=Lax which would block the actual cookie
         // from being sent on a cross-origin POST from extension context.
@@ -137,11 +137,11 @@ async function syncNow() {
   }
 
   if (response.status === 401) {
-    // CAO session expired.
+    // Restaurant session expired.
     const status = {
       ok: false,
       at: Date.now(),
-      reason: 'CAO session expired. Sign back in to the dashboard, then click Sync.',
+      reason: 'Restaurant session expired. Sign back in to the dashboard, then click Sync.',
       needsCaoLogin: true,
     };
     await setLastSync(status);

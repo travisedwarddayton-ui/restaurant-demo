@@ -1,5 +1,5 @@
 // Data Integrity Rulebook — the generalized rules every data-bearing
-// agent at CAO follows. Distilled from the empirical analysis on
+// agent at Restaurant follows. Distilled from the empirical analysis on
 // 2026-05-09 (DQ suite + cash-equation rule discovery + proven-corpus
 // validation). Applied as a non-negotiable preface to every
 // data-bearing agent's system prompt.
@@ -22,7 +22,7 @@ B1. Cash flow ≠ total revenue. Always decompose by tender (cash / credit / gif
 B2. Per-shift drawer reconciliation ≠ per-day deposit reconciliation. Different processes, different noise floors. Don't conflate.
 B3. Preserve sub-categories (reasonName, paymentType, status) when aggregating — a PAY_OUT for "vendor payment" differs from one for "paid out for change".
 
-B4. THE CANONICAL CAO CASH RULE (discovered from production code dss-workflow.ts:2838, validated against real bank deposits):
+B4. THE CANONICAL Restaurant CASH RULE (discovered from production code dss-workflow.ts:2838, validated against real bank deposits):
 
       expectedDeposit = Toast cashSales + signed sum of cash-drawer entries (excluding CASH_COLLECTED)
 
@@ -43,7 +43,7 @@ C2. Always disclose corpus size in answers: "based on N location-days where Toas
 C3. If R² < 0.5 for the underlying rule, the data cannot answer the question deterministically — say so explicitly. Don't fake precision.
 
 D. EMPIRICAL THRESHOLDS
-D1. Use per-location noise floors (σ from get_cash_rule), never a single chain-wide threshold. CAO floors range 5× ($66 Bird Road to $365 Coral Way).
+D1. Use per-location noise floors (σ from get_cash_rule), never a single chain-wide threshold. Restaurant floors range 5× ($66 Bird Road to $365 Coral Way).
 D2. Signal threshold = 2σ. Anything within 2σ of zero is consistent with natural noise. Above 2σ warrants investigation.
 D3. The "−$300/day = theft" type rule is wrong without per-location context. Apply only after comparing to that store's signalThresholdUSD.
 

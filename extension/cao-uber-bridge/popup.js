@@ -26,7 +26,7 @@ async function paintStatus() {
   const { lastSync } = await chrome.storage.local.get(['lastSync']);
   if (!lastSync) {
     els.status.className = 'status muted';
-    els.status.innerHTML = `Sign in to the CAO dashboard and to <b>merchants.ubereats.com</b> in this Chrome, then click <b>Sync to CAO</b>.`;
+    els.status.innerHTML = `Sign in to the Restaurant dashboard and to <b>merchants.ubereats.com</b> in this Chrome, then click <b>Sync to Restaurant</b>.`;
     return;
   }
   if (lastSync.ok) {
@@ -40,7 +40,7 @@ async function paintStatus() {
     const code = lastSync.reasonCode ? ` <code>[${lastSync.reasonCode}]</code>` : '';
     let action = '';
     if (lastSync.needsCaoLogin) {
-      action = `<br><a href="#" id="login-cao">Open CAO dashboard to sign in →</a>`;
+      action = `<br><a href="#" id="login-cao">Open Restaurant dashboard to sign in →</a>`;
     } else if (lastSync.needsUberLogin) {
       action = `<br><a href="#" id="login-uem">Open Uber Eats Manager to sign in →</a>`;
     }
@@ -54,7 +54,7 @@ async function syncNow() {
   els.sync.disabled = true;
   els.sync.textContent = 'Syncing…';
   els.status.className = 'status muted';
-  els.status.textContent = 'Reading Uber cookies + uploading to CAO…';
+  els.status.textContent = 'Reading Uber cookies + uploading to Restaurant…';
   try {
     await chrome.runtime.sendMessage({ type: 'sync-now' });
   } catch (err) {
@@ -62,7 +62,7 @@ async function syncNow() {
   }
   await paintStatus();
   els.sync.disabled = false;
-  els.sync.textContent = 'Sync to CAO';
+  els.sync.textContent = 'Sync to Restaurant';
 }
 
 function openUem() {
